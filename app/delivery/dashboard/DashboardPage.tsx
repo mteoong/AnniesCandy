@@ -19,7 +19,7 @@ import {
   arrayMove,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { supabase } from '@/lib/supabase'
+import { trackedSupabase as supabase, tracked, useLiveRefresh } from '@/lib/delivery/live'
 import { cn } from '@/lib/utils'
 import { toast, Toaster } from '@/components/ui/toast'
 import { DayPicker } from '@/components/DayPicker'
@@ -34,6 +34,15 @@ import { getOrderRemaining, type OrderRemaining } from '@/lib/delivery-remaining
 import type { DeliveryProduct, Customer, Truck, Order, OrderItem, Delivery, DeliveryItem, WarehouseDrop, BodegaRow } from '@/lib/delivery-types'
 import { getProductAbbr, SPREAD_PRODUCT_IDS, CONDITIONAL_SHOW_PRODUCT_IDS } from '@/lib/delivery-types'
 import { BodegaTable } from '../BodegaTable'
+import * as actions from '../actions'
+
+// Server actions, marked so the page doesn't reload on the echo of its own changes
+const assignOrderAction = tracked(actions.assignOrderAction)
+const removeDeliveryAction = tracked(actions.removeDeliveryAction)
+const setDeliveryItemsAction = tracked(actions.setDeliveryItemsAction)
+const addWarehouseDropAction = tracked(actions.addWarehouseDropAction)
+const removeWarehouseDropAction = tracked(actions.removeWarehouseDropAction)
+const reorderStopsAction = tracked(actions.reorderStopsAction)
 import { TruckSummary } from '../summary/SummaryPage'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -63,6 +72,8 @@ type Props = {
   warehouseDrops: WarehouseDrop[]
   initialBodegas: BodegaRow[]
   date: string
+  initialTruckId?: number | null
+  initialView?: 'summary' | null
 }
 
 // ── Product abbreviations (for compact table headers) ────────────────────────
@@ -166,14 +177,11 @@ function ItemMiniTable({ items, productById }: {
   )
 }
 
-function orderDateLabel(order: Order, viewingDate: string): string {
+function orderDateLabel(order: Order): string {
   const { delivery_date_start: s, delivery_date_end: e } = order
   const fmt = (d: string) =>
-    new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  if (s === e) {
-    if (s === viewingDate) return 'Due today'
-    return `Due ${fmt(s)}`
-  }
+    new Date(d + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  if (s === e) return fmt(s)
   return `${fmt(s)} – ${fmt(e)}`
 }
 
@@ -183,7 +191,9 @@ export function DashboardPage({
   products, trucks, customers, orders, orderItems,
   deliveries, deliveryItems, allOrderDeliveries, allOrderDeliveryItems,
   inventory, inventory40x1, warehouse, warehouseDrops, initialBodegas, date,
+  initialTruckId, initialView,
 }: Props) {
+  const router = useRouter()
   const initialStops = useMemo(() => buildInitialStops(deliveries, deliveryItems, trucks, warehouseDrops), [])
 
   const [stops, setStops] = useState<Map<number, TruckStop[]>>(initialStops)
@@ -194,7 +204,9 @@ export function DashboardPage({
   const localAllDeliveriesRef = useRef<Delivery[]>(allOrderDeliveries)
   const [localAllDeliveryItems, setLocalAllDeliveryItems] = useState<DeliveryItem[]>(allOrderDeliveryItems)
   const localAllDeliveryItemsRef = useRef<DeliveryItem[]>(allOrderDeliveryItems)
-  const [selectedTruckId, setSelectedTruckId] = useState<number | null>(trucks[0]?.id ?? null)
+  const [selectedTruckId, setSelectedTruckId] = useState<number | null>(
+    trucks.some(t => t.id === initialTruckId) ? initialTruckId! : trucks[0]?.id ?? null,
+  )
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
   const [partialDialog, setPartialDialog] = useState<{
     open: boolean
@@ -241,7 +253,22 @@ export function DashboardPage({
   const bodegaTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const [bodegaDialogOpen, setBodegaDialogOpen] = useState(false)
 
-  const [showSummary, setShowSummary] = useState(false)
+  const [showSummary, setShowSummary] = useState(initialView === 'summary')
+
+  // Keep the selected truck and view in the address, so a live reload lands on the same screen
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('date', date)
+    if (selectedTruckId != null) url.searchParams.set('truck', String(selectedTruckId)); else url.searchParams.delete('truck')
+    if (showSummary) url.searchParams.set('view', 'summary'); else url.searchParams.delete('view')
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url)
+  }, [date, selectedTruckId, showSummary])
+
+  // Reload when deliveries change elsewhere (voice assistant, another device) — not mid-edit
+  useLiveRefresh(
+    !!activeDragId || partialDialog.open || warehouseDropDialog.open || newOrderOpen || bodegaDialogOpen ||
+    !!editingInventoryId || !!editingInventory40x1Id || !!editingWarehouseCell,
+  )
   const [summaryExpanded, setSummaryExpanded] = useState<Set<number>>(() => new Set(trucks.map(t => t.id)))
 
   const [truckNotes, setTruckNotes] = useState<Record<number, string>>({})
@@ -468,19 +495,14 @@ export function DashboardPage({
     [visibleOrders, orderRemainingMap],
   )
 
-  const sortedUnassigned = useMemo(() => {
-    const overdue: Order[] = [], todayExact: Order[] = [], todayRange: Order[] = [], future: Order[] = []
-    for (const o of unassigned) {
-      const s = o.delivery_date_start, e = o.delivery_date_end
-      if (e < date) overdue.push(o)
-      else if (s === date && e === date) todayExact.push(o)
-      else if (s <= date && e >= date) todayRange.push(o)
-      else future.push(o)
-    }
-    overdue.sort((a, b) => a.delivery_date_end.localeCompare(b.delivery_date_end))
-    future.sort((a, b) => a.delivery_date_start.localeCompare(b.delivery_date_start))
-    return { overdue, todayExact, todayRange, future }
-  }, [unassigned, date])
+  // Orders to assign plus today's fulfilled ones, in one list by delivery date
+  const orderList = useMemo(() => {
+    const fulfilledIds = new Set(todayFulfilled.map(o => o.id))
+    return [...todayFulfilled, ...unassigned.filter(o => !fulfilledIds.has(o.id))].sort((a, b) =>
+      a.delivery_date_start.localeCompare(b.delivery_date_start) ||
+      a.delivery_date_end.localeCompare(b.delivery_date_end) || a.id - b.id)
+  }, [todayFulfilled, unassigned])
+  const todayFulfilledIds = useMemo(() => new Set(todayFulfilled.map(o => o.id)), [todayFulfilled])
 
   const [activeTab, setActiveTab] = useState<'orders' | 'fulfilled'>('orders')
 
@@ -728,21 +750,11 @@ export function DashboardPage({
     truckId: number,
     items: { productId: string; cases: number }[],
   ): Promise<boolean> {
-    const stopOrder = (stopsRef.current.get(truckId)?.length ?? 0) + 1
-
-    const { data: delivery, error: dErr } = await supabase
-      .from('deliveries')
-      .insert({ order_id: orderId, truck_id: truckId, delivery_date: date, stop_order: stopOrder, finalized: false })
-      .select()
-      .single()
-    if (dErr || !delivery) { toast('Failed to create delivery', 'error'); return false }
-
-    const { error: iErr } = await supabase.from('delivery_items').insert(
-      items.map(i => ({ delivery_id: delivery.id, product_id: i.productId, cases: i.cases })),
-    )
-    if (iErr) toast('Delivery saved but items failed — refresh to sync', 'error')
-
-    const typedDelivery = delivery as Delivery
+    const res = await assignOrderAction({ date, orderId, truckId, items })
+    if (!res.ok) { toast(res.error, 'error'); return false }
+    const delivery = res.data.delivery
+    const stopOrder = delivery.stop_order
+    const typedDelivery = delivery
 
     mutStops(prev => {
       const next = new Map(prev)
@@ -772,6 +784,7 @@ export function DashboardPage({
     return true
   }
 
+ 
   // ── Assign order to truck (drag → all remaining) ──────────────────────────
 
   const assignOrderToTruck = useCallback(async (orderId: number, truckId: number) => {
@@ -853,79 +866,41 @@ export function DashboardPage({
       }
     }
 
-    const toInsert: { productId: string; cases: number }[] = []
-    const toUpdate: { id: number; newCases: number }[] = []
+    const res = await addWarehouseDropAction({ date, truckId, items })
+    if (!res.ok) { toast(res.error, 'error'); return }
+    const rows = res.data.rows
 
-    for (const item of items) {
-      const existing = localWarehouseDrops.find(
-        d => d.truck_id === truckId && d.product_id === item.productId,
-      )
-      if (existing) {
-        toUpdate.push({ id: existing.id, newCases: existing.cases + item.cases })
-      } else {
-        toInsert.push(item)
-      }
-    }
+    setLocalWarehouseDrops(prev => [...prev.filter(d => d.truck_id !== truckId), ...rows])
 
-    for (const u of toUpdate) {
-      const { error } = await supabase.from('warehouse_drops').update({ cases: u.newCases }).eq('id', u.id)
-      if (error) { toast(`Failed to update warehouse drop: ${error.message}`, 'error'); return }
-    }
-
-    // Compute stop_order for new warehouse stop (end of current list)
-    const currentStops = stopsRef.current.get(truckId) ?? []
-    const maxOrder = currentStops.length > 0 ? Math.max(...currentStops.map(s => s.stopOrder)) : 0
-    const whStopOrder = maxOrder + 1
-
-    let inserted: WarehouseDrop[] = []
-    if (toInsert.length > 0) {
-      const rows = toInsert.map(i => ({ truck_id: truckId, date, product_id: i.productId, cases: i.cases, stop_order: whStopOrder }))
-      const { data, error } = await supabase.from('warehouse_drops').insert(rows).select()
-      if (error) { toast(`Failed to save warehouse drop: ${error.message}`, 'error'); return }
-      inserted = data as WarehouseDrop[]
-    }
-
-    setLocalWarehouseDrops(prev => {
-      const updated = prev.map(d => {
-        const u = toUpdate.find(x => x.id === d.id)
-        return u ? { ...d, cases: u.newCases } : d
-      })
-      return [...updated, ...inserted]
-    })
-
-    // Add or update the warehouse stop in the stops array
+    // Add or update the warehouse stop with the merged totals
     mutStops(prev => {
       const next = new Map(prev)
       const existing = prev.get(truckId) ?? []
-      const hasWhStop = existing.some(s => s.isWarehouseDrop)
-      if (hasWhStop) {
-        next.set(truckId, existing.map(s =>
-          s.isWarehouseDrop ? { ...s, items: items.map(i => ({ productId: i.productId, cases: i.cases })) } : s,
-        ))
-      } else {
-        next.set(truckId, [...existing, {
-          deliveryId: -truckId,
-          orderId: null,
-          stopOrder: whStopOrder,
-          items: items.map(i => ({ productId: i.productId, cases: i.cases })),
-          finalized: false,
-          isWarehouseDrop: true,
-        }])
+      const whStop: TruckStop = {
+        deliveryId: -truckId,
+        orderId: null,
+        stopOrder: rows[0]?.stop_order ?? existing.length + 1,
+        items: rows.map(r => ({ productId: r.product_id, cases: r.cases })),
+        finalized: false,
+        isWarehouseDrop: true,
       }
+      next.set(truckId, existing.some(s => s.isWarehouseDrop)
+        ? existing.map(s => (s.isWarehouseDrop ? whStop : s))
+        : [...existing, whStop])
       return next
     })
 
     const truck = trucks.find(t => t.id === truckId)
     toast(`Warehouse drop added for ${truck?.name ?? 'truck'}`)
-  }, [date, trucks, localWarehouseDrops])
+  }, [date, trucks])
 
   // ── Remove / reorder stops ────────────────────────────────────────────────
 
   const handleRemoveStop = useCallback(async (truckId: number, deliveryId: number) => {
     if (deliveryId < 0) {
       // Warehouse stop — delete all warehouse_drops rows for this truck/date
-      const { error } = await supabase.from('warehouse_drops').delete().eq('truck_id', truckId).eq('date', date)
-      if (error) { toast('Failed to remove warehouse stop', 'error'); return }
+      const res = await removeWarehouseDropAction({ date, truckId })
+      if (!res.ok) { toast(res.error, 'error'); return }
       setLocalWarehouseDrops(prev => prev.filter(d => d.truck_id !== truckId))
       mutStops(prev => {
         const next = new Map(prev)
@@ -938,20 +913,14 @@ export function DashboardPage({
       return
     }
 
-    const { error } = await supabase.from('deliveries').delete().eq('id', deliveryId)
-    if (error) { toast('Failed to remove stop', 'error'); return }
+    const res = await removeDeliveryAction({ deliveryId })
+    if (!res.ok) { toast(res.error, 'error'); return }
 
     const remaining = (stopsRef.current.get(truckId) ?? []).filter(s => s.deliveryId !== deliveryId)
     mutStops(prev => {
       const next = new Map(prev)
       next.set(truckId, remaining.map((s, i) => ({ ...s, stopOrder: i + 1 })))
       return next
-    })
-    remaining.forEach((s, i) => {
-      if (s.deliveryId > 0) {
-        supabase.from('deliveries').update({ stop_order: i + 1 }).eq('id', s.deliveryId)
-          .then(({ error }) => { if (error) console.error('stop_order sync failed') })
-      }
     })
 
     setLocalAllDeliveries(prev => prev.filter(d => d.id !== deliveryId))
@@ -965,15 +934,8 @@ export function DashboardPage({
     truckId: number,
     newItems: { productId: string; cases: number }[],
   ) => {
-    const { error: delErr } = await supabase.from('delivery_items').delete().eq('delivery_id', deliveryId)
-    if (delErr) { toast('Failed to update delivery', 'error'); return }
-
-    if (newItems.length > 0) {
-      const { error: insErr } = await supabase.from('delivery_items').insert(
-        newItems.map(i => ({ delivery_id: deliveryId, product_id: i.productId, cases: i.cases })),
-      )
-      if (insErr) { toast('Delivery updated but items failed to save', 'error'); return }
-    }
+    const res = await setDeliveryItemsAction({ deliveryId, items: newItems })
+    if (!res.ok) { toast(res.error, 'error'); return }
 
     mutStops(prev => {
       const next = new Map(prev)
@@ -1006,15 +968,10 @@ export function DashboardPage({
     const reordered = arrayMove([...arr], oldIdx, newIdx).map((s, i) => ({ ...s, stopOrder: i + 1 }))
     mutStops(prev => { const next = new Map(prev); next.set(truckId, reordered); return next })
 
-    for (const s of reordered) {
-      if (s.deliveryId > 0) {
-        supabase.from('deliveries').update({ stop_order: s.stopOrder }).eq('id', s.deliveryId)
-          .then(({ error }) => { if (error) toast('Stop order update failed', 'error') })
-      } else if (s.isWarehouseDrop) {
-        supabase.from('warehouse_drops').update({ stop_order: s.stopOrder }).eq('truck_id', truckId).eq('date', date)
-          .then(({ error }) => { if (error) toast('Stop order update failed', 'error') })
-      }
-    }
+    reorderStopsAction({
+      date, truckId,
+      order: reordered.map(s => (s.isWarehouseDrop ? 'warehouse' as const : s.deliveryId)),
+    }).then(res => { if (!res.ok) toast('Stop order update failed', 'error') })
   }, [date])
 
   // ── Unassigned pool droppable (stop cards drag back here) ────────────────
@@ -1078,14 +1035,14 @@ export function DashboardPage({
   return (
     <>
       <Toaster />
-      <DndContext sensors={sensors} onDragEnd={onDragEnd}>
+      <DndContext id="delivery-dashboard-dnd" sensors={sensors} onDragEnd={onDragEnd}>
         <div className="fixed inset-0 top-12 flex overflow-hidden">
 
           {/* ── Left: Inventory + Truck load ── */}
           <aside className="w-56 flex-shrink-0 bg-white border-r border-stone-200 overflow-y-auto">
             {/* 20x1 inventory */}
             <div className="p-4 border-b border-stone-100">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-3">Inventory</p>
+              <p className="text-xs font-medium text-stone-500 font-sans mb-3">Inventory</p>
               <div className="space-y-3">
                 {inventoryDisplayProducts.map(p => {
                   const remaining = remainingInventory[p.id] ?? 0
@@ -1140,7 +1097,7 @@ export function DashboardPage({
             {/* 40x1 stock */}
             {inventoryDisplayProducts.some(p => !SPREAD_PRODUCT_IDS.has(p.id)) && (
               <div className="p-4 border-b border-stone-100">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-3">40x1 Stock</p>
+                <p className="text-xs font-medium text-stone-500 font-sans mb-3">40x1 Stock</p>
                 <div className="space-y-3">
                   {inventoryDisplayProducts.filter(p => !SPREAD_PRODUCT_IDS.has(p.id)).map(p => {
                     const rem40       = remaining40x1[p.id] ?? 0
@@ -1193,18 +1150,12 @@ export function DashboardPage({
           <div className="flex-1 flex flex-col overflow-hidden bg-canvas">
             <div className="flex-shrink-0 px-5 py-3 border-b border-stone-200/60 bg-canvas flex items-center justify-between">
               <div>
-                <h1 className="font-display text-lg font-semibold text-stone-800 tracking-tight">Delivery Dashboard</h1>
+                <h1 className="text-[17px] font-medium text-stone-800">Delivery Dashboard</h1>
                 <p className="text-xs font-sans text-stone-400 mt-0.5">
                   {unassigned.length} order{unassigned.length !== 1 ? 's' : ''} to assign
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
-                <button
-                  onClick={() => setNewOrderOpen(true)}
-                  className="px-3 py-1.5 text-xs font-semibold font-sans rounded-lg bg-stone-800 text-white hover:bg-stone-700 transition-colors"
-                >
-                  + New Order
-                </button>
                 <DayPicker date={date} />
               </div>
             </div>
@@ -1249,85 +1200,16 @@ export function DashboardPage({
                     </div>
                   )}
 
-                  {/* Fulfilled Today */}
-                  {todayFulfilled.length > 0 && (
-                    <div>
-                      <div className="flex items-center gap-2.5 mb-3">
-                        <div className="flex-1 h-0.5 bg-emerald-200 rounded-full" />
-                        <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-600 font-sans">Fulfilled Today</p>
-                        <div className="flex-1 h-0.5 bg-emerald-200 rounded-full" />
-                      </div>
-                      <div className="space-y-2">
-                        {todayFulfilled.map(order => {
-                          const orderDeliveries = localAllDeliveries.filter(d => d.order_id === order.id).map(d => ({
-                            truckId: d.truck_id, truckName: truckById.get(d.truck_id)?.name ?? `Truck #${d.truck_id}`,
-                            date: d.delivery_date, cases: localAllDeliveryItems.filter(di => di.delivery_id === d.id).reduce((s, di) => s + di.cases, 0),
-                          }))
-                          return <OrderCard key={order.id} order={order} customer={customerById.get(order.customer_id) ?? null} items={orderItemsByOrder[order.id] ?? []} remaining={orderRemainingMap.get(order.id) ?? null} productById={productById} date={date} deliveries={orderDeliveries} products={products} fulfilled onUpdateItem={(pid, cs) => handleUpdateSingleOrderItem(order.id, pid, cs)} onToggleEmpako={(pid, emp) => handleToggleOrderItemEmpako(order.id, pid, emp)} onGoToTruck={setSelectedTruckId} onPartialClick={() => setPartialDialog({ open: true, orderId: order.id, truckId: selectedTruckId })} onAddToTruck={null} empakaNote={empakaByOrder[order.id] ?? ''} onEmpakaChange={text => handleEmpakaChange(order.id, text)} onDelete={() => handleDeleteOrder(order.id)} />
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Overdue */}
-                  {sortedUnassigned.overdue.length > 0 && (
-                    <div>
-                      <div className="flex items-center gap-2.5 mb-3">
-                        <div className="flex-1 h-0.5 bg-red-200 rounded-full" />
-                        <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 font-sans">Overdue</p>
-                        <div className="flex-1 h-0.5 bg-red-200 rounded-full" />
-                      </div>
-                      <div className="space-y-2">
-                        {sortedUnassigned.overdue.map(order => {
-                          const orderDeliveries = localAllDeliveries.filter(d => d.order_id === order.id).map(d => ({
-                            truckId: d.truck_id, truckName: truckById.get(d.truck_id)?.name ?? `Truck #${d.truck_id}`,
-                            date: d.delivery_date, cases: localAllDeliveryItems.filter(di => di.delivery_id === d.id).reduce((s, di) => s + di.cases, 0),
-                          }))
-                          return <OrderCard key={order.id} order={order} customer={customerById.get(order.customer_id) ?? null} items={orderItemsByOrder[order.id] ?? []} remaining={orderRemainingMap.get(order.id) ?? null} productById={productById} date={date} deliveries={orderDeliveries} products={products} onUpdateItem={(pid, cs) => handleUpdateSingleOrderItem(order.id, pid, cs)} onToggleEmpako={(pid, emp) => handleToggleOrderItemEmpako(order.id, pid, emp)} onGoToTruck={setSelectedTruckId} onPartialClick={() => setPartialDialog({ open: true, orderId: order.id, truckId: selectedTruckId })} onAddToTruck={selectedTruckId ? () => assignOrderToTruck(order.id, selectedTruckId) : null} empakaNote={empakaByOrder[order.id] ?? ''} onEmpakaChange={text => handleEmpakaChange(order.id, text)} onDelete={() => handleDeleteOrder(order.id)} />
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Due Today — exact + range merged */}
-                  {(sortedUnassigned.todayExact.length > 0 || sortedUnassigned.todayRange.length > 0) && (
-                    <div>
-                      <div className="flex items-center gap-2.5 mb-3">
-                        <div className="flex-1 h-0.5 bg-stone-300 rounded-full" />
-                        <p className="text-[10px] font-bold uppercase tracking-widest text-stone-500 font-sans">Due Today</p>
-                        <div className="flex-1 h-0.5 bg-stone-300 rounded-full" />
-                      </div>
-                      <div className="space-y-2">
-                        {[...sortedUnassigned.todayExact, ...sortedUnassigned.todayRange].map(order => {
-                          const orderDeliveries = localAllDeliveries.filter(d => d.order_id === order.id).map(d => ({
-                            truckId: d.truck_id, truckName: truckById.get(d.truck_id)?.name ?? `Truck #${d.truck_id}`,
-                            date: d.delivery_date, cases: localAllDeliveryItems.filter(di => di.delivery_id === d.id).reduce((s, di) => s + di.cases, 0),
-                          }))
-                          return <OrderCard key={order.id} order={order} customer={customerById.get(order.customer_id) ?? null} items={orderItemsByOrder[order.id] ?? []} remaining={orderRemainingMap.get(order.id) ?? null} productById={productById} date={date} deliveries={orderDeliveries} products={products} onUpdateItem={(pid, cs) => handleUpdateSingleOrderItem(order.id, pid, cs)} onToggleEmpako={(pid, emp) => handleToggleOrderItemEmpako(order.id, pid, emp)} onGoToTruck={setSelectedTruckId} onPartialClick={() => setPartialDialog({ open: true, orderId: order.id, truckId: selectedTruckId })} onAddToTruck={selectedTruckId ? () => assignOrderToTruck(order.id, selectedTruckId) : null} empakaNote={empakaByOrder[order.id] ?? ''} onEmpakaChange={text => handleEmpakaChange(order.id, text)} onDelete={() => handleDeleteOrder(order.id)} />
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Future */}
-                  {sortedUnassigned.future.length > 0 && (
-                    <div>
-                      <div className="flex items-center gap-2.5 mb-3">
-                        <div className="flex-1 h-0.5 bg-stone-300 rounded-full" />
-                        <p className="text-[10px] font-bold uppercase tracking-widest text-stone-500 font-sans">Future</p>
-                        <div className="flex-1 h-0.5 bg-stone-300 rounded-full" />
-                      </div>
-                      <div className="space-y-2">
-                        {sortedUnassigned.future.map(order => {
-                          const orderDeliveries = localAllDeliveries.filter(d => d.order_id === order.id).map(d => ({
-                            truckId: d.truck_id, truckName: truckById.get(d.truck_id)?.name ?? `Truck #${d.truck_id}`,
-                            date: d.delivery_date, cases: localAllDeliveryItems.filter(di => di.delivery_id === d.id).reduce((s, di) => s + di.cases, 0),
-                          }))
-                          return <OrderCard key={order.id} order={order} customer={customerById.get(order.customer_id) ?? null} items={orderItemsByOrder[order.id] ?? []} remaining={orderRemainingMap.get(order.id) ?? null} productById={productById} date={date} deliveries={orderDeliveries} products={products} onUpdateItem={(pid, cs) => handleUpdateSingleOrderItem(order.id, pid, cs)} onToggleEmpako={(pid, emp) => handleToggleOrderItemEmpako(order.id, pid, emp)} onGoToTruck={setSelectedTruckId} onPartialClick={() => setPartialDialog({ open: true, orderId: order.id, truckId: selectedTruckId })} onAddToTruck={selectedTruckId ? () => assignOrderToTruck(order.id, selectedTruckId) : null} empakaNote={empakaByOrder[order.id] ?? ''} onEmpakaChange={text => handleEmpakaChange(order.id, text)} onDelete={() => handleDeleteOrder(order.id)} />
-                        })}
-                      </div>
-                    </div>
-                  )}
+                  <div className="space-y-2">
+                    {orderList.map(order => {
+                      const isDone = todayFulfilledIds.has(order.id)
+                      const orderDeliveries = localAllDeliveries.filter(d => d.order_id === order.id).map(d => ({
+                        truckId: d.truck_id, truckName: truckById.get(d.truck_id)?.name ?? `Truck #${d.truck_id}`,
+                        date: d.delivery_date, cases: localAllDeliveryItems.filter(di => di.delivery_id === d.id).reduce((s, di) => s + di.cases, 0),
+                      }))
+                      return <OrderCard key={order.id} order={order} customer={customerById.get(order.customer_id) ?? null} items={orderItemsByOrder[order.id] ?? []} remaining={orderRemainingMap.get(order.id) ?? null} productById={productById} date={date} deliveries={orderDeliveries} products={products} fulfilled={isDone} onGoToTruck={setSelectedTruckId} onAddToTruck={!isDone && selectedTruckId ? () => assignOrderToTruck(order.id, selectedTruckId) : null} empakaNote={empakaByOrder[order.id] ?? ''} onEmpakaChange={text => handleEmpakaChange(order.id, text)} />
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -1360,7 +1242,7 @@ export function DashboardPage({
                     onClick={() => setWarehouseOpen(v => !v)}
                     className="flex items-center gap-2 flex-1 min-w-0 hover:opacity-70 transition-opacity text-left"
                   >
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans flex-shrink-0">Warehouse</p>
+                    <p className="text-xs font-medium text-stone-500 font-sans flex-shrink-0">Warehouse</p>
                     <svg
                       width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
                       className={cn('text-stone-400 transition-transform duration-150 flex-shrink-0 ml-auto', warehouseOpen && 'rotate-180')}
@@ -1443,7 +1325,7 @@ export function DashboardPage({
           <aside className="flex-1 bg-white border-l border-stone-200 flex flex-col overflow-hidden">
             {/* Header */}
             <div className="flex-shrink-0 px-5 py-3 border-b border-stone-200/60 flex items-center justify-between">
-              <h1 className="font-display text-lg font-semibold text-stone-800 tracking-tight">Trucks</h1>
+              <h1 className="text-[17px] font-medium text-stone-800">Trucks</h1>
               <div className="flex bg-stone-100 rounded-lg p-0.5">
                 <button
                   onClick={() => setShowSummary(false)}
@@ -1616,7 +1498,7 @@ export function DashboardPage({
           <div className="fixed inset-0 bg-black/30 z-50" onClick={() => setBodegaDialogOpen(false)} />
           <div className="fixed inset-4 z-[51] flex flex-col bg-white rounded-xl shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-6 py-4 border-b border-stone-100 shrink-0">
-              <span className="font-display text-base font-semibold text-stone-800">Bodega Orders</span>
+              <span className="text-[15px] font-medium text-stone-800">Bodega Orders</span>
               <button
                 onClick={() => setBodegaDialogOpen(false)}
                 className="p-1.5 rounded-lg hover:bg-stone-100 text-stone-400 hover:text-stone-700 transition-colors text-sm font-sans"
@@ -1709,7 +1591,7 @@ function EditOrderDialog({
           <DialogTitle>Edit Order</DialogTitle>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto border border-stone-100 rounded-xl">
-          <div className="grid grid-cols-[1fr_56px_100px] px-4 py-2 bg-stone-50 border-b border-stone-100 text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans">
+          <div className="grid grid-cols-[1fr_56px_100px] px-4 py-2 bg-stone-50 border-b border-stone-100 text-xs font-medium text-stone-500 font-sans">
             <span>Product</span>
             <span className="text-center">40x1</span>
             <span className="text-right">Cases</span>
@@ -1772,7 +1654,7 @@ function EditOrderDialog({
           </button>
           <button
             onClick={handleSave} disabled={saving}
-            className="px-5 py-2 text-sm font-semibold font-sans rounded-xl bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-50 transition-colors"
+            className="px-5 py-2 text-sm font-semibold font-sans rounded-xl bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-50 transition-colors"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -1810,8 +1692,7 @@ function EditOrderDialog({
 
 function OrderCard({
   order, customer, items, remaining, productById, products, date,
-  deliveries, fulfilled, onUpdateItem, onToggleEmpako, onGoToTruck, onPartialClick, onAddToTruck,
-  empakaNote, onEmpakaChange, onDelete,
+  deliveries, fulfilled, onGoToTruck, onAddToTruck, empakaNote, onEmpakaChange,
 }: {
   order: Order
   customer: Customer | null
@@ -1822,26 +1703,23 @@ function OrderCard({
   date: string
   deliveries: { truckId: number; truckName: string; date: string; cases: number }[]
   fulfilled?: boolean
-  onUpdateItem: (productId: string, cases: number) => Promise<void>
-  onToggleEmpako: (productId: string, empako: boolean) => Promise<void>
   onGoToTruck: (truckId: number) => void
-  onPartialClick: () => void
   onAddToTruck: (() => void) | null
   empakaNote: string
   onEmpakaChange: (text: string) => void
-  onDelete: () => Promise<void>
 }) {
   const router = useRouter()
-  const [editOpen, setEditOpen] = useState(false)
   const [showDeliveries, setShowDeliveries] = useState(false)
 
-  const dueLine        = orderDateLabel(order, date)
+  const dueLine        = orderDateLabel(order)
   const totalOrdered   = remaining?.totalOrdered ?? items.reduce((s, i) => s + i.cases, 0)
   const totalRemaining = remaining?.totalRemaining ?? totalOrdered
   const totalDelivered = remaining?.totalDelivered ?? 0
   const hasDeliveries  = deliveries.length > 0
   const isPartial      = totalDelivered > 0
   const hasEmpako      = items.some(i => i.empako)
+  const showNeeded     = isPartial && totalRemaining > 0
+  const rowLabelCls    = 'pl-3 pr-2 py-1.5 text-left text-[11px] font-medium text-stone-400 whitespace-nowrap w-0'
 
   const sortedItems = [...items].sort(
     (a, b) => (productById.get(a.product_id)?.display_order ?? 999) - (productById.get(b.product_id)?.display_order ?? 999),
@@ -1859,43 +1737,32 @@ function OrderCard({
   return (
     <div className={cn('rounded-xl border shadow-sm overflow-hidden', fulfilled ? 'bg-emerald-50/60 border-emerald-100' : 'bg-white border-stone-100')}>
       {/* ── Header ── */}
-      <div className="flex items-start justify-between gap-2 px-3 pt-2.5 pb-2">
-        <div className="min-w-0 flex items-start gap-1.5">
+      <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2">
+        <div className="min-w-0 flex items-center gap-1.5">
           {fulfilled && (
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="text-emerald-500 flex-shrink-0 mt-0.5">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="text-emerald-500 flex-shrink-0">
               <path d="M20 6L9 17l-5-5" />
             </svg>
           )}
-          <div className="min-w-0">
-            <span className="text-sm font-sans font-semibold text-stone-800 truncate block">
-              {customer?.name ?? `Customer #${order.customer_id}`}
-            </span>
-            <p className="text-[11px] font-sans text-stone-400 mt-0.5">{dueLine}</p>
-          </div>
+          <span className="min-w-0 text-sm font-sans font-semibold text-stone-800 truncate">
+            {customer?.name ?? `Customer #${order.customer_id}`}
+          </span>
         </div>
-        <div className="flex items-center gap-1 flex-shrink-0 mt-0.5">
-          {onAddToTruck && (
-            <button
-              onClick={onAddToTruck}
-              className="px-2 py-0.5 text-[11px] font-semibold font-sans rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors"
-            >
-              Add
-            </button>
-          )}
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <span className={cn(
+          'flex-shrink-0 px-2 py-0.5 rounded-md text-[13px] font-sans font-semibold tabular-nums whitespace-nowrap',
+          !fulfilled && totalRemaining > 0 && order.delivery_date_end < date ? 'bg-red-50 text-red-600' : 'bg-stone-100 text-stone-700',
+        )}>
+          {dueLine}
+        </span>
+        {onAddToTruck && (
           <button
-            onClick={() => setEditOpen(true)}
-            className="px-2 py-0.5 text-[11px] font-semibold font-sans rounded-md bg-stone-50 text-stone-600 hover:bg-stone-100 transition-colors"
+            onClick={onAddToTruck}
+            className="flex-shrink-0 px-2 py-0.5 text-[11px] font-semibold font-sans rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors"
           >
-            Edit
+            Add
           </button>
-          {!fulfilled && (
-            <button
-              onClick={onPartialClick}
-              className="px-2 py-0.5 text-[11px] font-semibold font-sans rounded-md bg-amber-50 text-amber-700 hover:bg-amber-100 transition-colors"
-            >
-              Partial
-            </button>
-          )}
+        )}
         </div>
       </div>
 
@@ -1916,6 +1783,7 @@ function OrderCard({
         <table className="text-xs font-sans w-full">
           <thead>
             <tr className={cn('border-b', fulfilled ? 'bg-emerald-50/70 border-emerald-100' : 'bg-stone-50/70 border-stone-100')}>
+              <th className={rowLabelCls} />
               {tableProds.map(p => (
                 <th key={p.id} className="px-2 py-1.5 text-center font-medium text-stone-400 whitespace-nowrap">
                   {getProductAbbr(p)}
@@ -1926,6 +1794,7 @@ function OrderCard({
           <tbody>
             {/* Ordered row */}
             <tr className={cn(isPartial && 'border-b border-stone-50')}>
+              <td className={rowLabelCls}>Order</td>
               {tableProds.map(p => {
                 const item = itemMap[p.id]
                 const val = item?.cases ?? 0
@@ -1939,7 +1808,8 @@ function OrderCard({
             </tr>
             {/* Delivered row — only when partially delivered */}
             {isPartial && (
-              <tr className="border-b border-stone-50">
+              <tr className={cn(showNeeded && 'border-b border-stone-50')}>
+                <td className={rowLabelCls}>Fulfilled</td>
                 {tableProds.map(p => {
                   const dlv = remaining?.byItem[p.id]?.delivered ?? 0
                   const item = itemMap[p.id]
@@ -1953,8 +1823,9 @@ function OrderCard({
               </tr>
             )}
             {/* Needed row — only when partially delivered */}
-            {isPartial && (
+            {showNeeded && (
               <tr>
+                <td className={rowLabelCls}>Needed</td>
                 {tableProds.map(p => {
                   const need = remaining?.byItem[p.id]?.remaining ?? (itemMap[p.id]?.cases ?? 0)
                   const item = itemMap[p.id]
@@ -2015,25 +1886,27 @@ function OrderCard({
           )}
         </div>
       )}
-
-      <EditOrderDialog
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        items={items}
-        products={products}
-        onSave={onUpdateItem}
-        onToggleEmpako={onToggleEmpako}
-        onDelete={onDelete}
-      />
     </div>
   )
 }
 
 // ── TruckCapacityBar (shared between panel and dialogs) ───────────────────────
 
+const SECTION_HEADING = 'text-[11px] font-semibold uppercase tracking-wide text-stone-500 font-sans'
+
+function SectionHeading({ title, right }: { title: string; right?: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between mb-2">
+      <h3 className={SECTION_HEADING}>{title}</h3>
+      {right}
+    </div>
+  )
+}
+
 function TruckCapacityBar({
-  truck, load, productTotals, productById, products, actions, stops, orderById, customerById, orderItemsByOrder,
+  truck, load, productTotals, productById, products, actions, stops, orderById, customerById, orderItemsByOrder, asSection,
 }: {
+  asSection?: boolean
   truck: Truck
   load: number
   productTotals: Record<string, number>
@@ -2111,8 +1984,8 @@ function TruckCapacityBar({
         if (r.empakoMap[pid]) bottomTotals[pid] = (bottomTotals[pid] ?? 0) + cs
 
     return (
-      <div className="mt-2 border border-stone-100 rounded-lg overflow-x-auto">
-        <table className="w-full text-xs font-sans [&_td]:align-middle [&_th]:align-middle">
+      <div className="mt-2 at-grid-frame overflow-x-auto">
+        <table className="at-grid w-full text-xs font-sans [&_td]:align-middle [&_th]:align-middle">
           <thead>
             <tr className="bg-stone-50 border-b border-stone-200">
               <th className="text-left px-3 py-1.5 font-medium text-stone-400 whitespace-nowrap w-40">Client</th>
@@ -2124,7 +1997,7 @@ function TruckCapacityBar({
           <tbody>
             {hasEmpako && (
               <tr className="bg-stone-50 border-b border-stone-200">
-                <td colSpan={1 + visibleProducts.length} className="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans text-center">
+                <td colSpan={1 + visibleProducts.length} className="px-3 py-0.5 text-xs font-medium text-stone-500 font-sans text-center">
                   20×1
                 </td>
               </tr>
@@ -2144,7 +2017,7 @@ function TruckCapacityBar({
                 })}
               </tr>
             ))}
-            <tr className={cn('bg-stone-100 border-b border-stone-200', !hasEmpako && 'border-b-0')}>
+            <tr className={cn('at-total bg-stone-100 border-b border-stone-200', !hasEmpako && 'border-b-0')}>
               <td className="px-3 py-1.5 font-semibold text-stone-600 w-40">{hasEmpako ? 'Total (20×1)' : 'Total'}</td>
               {visibleProducts.map(p => (
                 <td key={p.id} className="px-2 py-1.5 text-right font-mono tabular-nums font-semibold text-stone-700">
@@ -2155,7 +2028,7 @@ function TruckCapacityBar({
             {hasEmpako && (
               <>
                 <tr className="bg-stone-50 border-b border-stone-200">
-                  <td colSpan={1 + visibleProducts.length} className="px-3 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans text-center">
+                  <td colSpan={1 + visibleProducts.length} className="px-3 py-0.5 text-xs font-medium text-stone-500 font-sans text-center">
                     40×1
                   </td>
                 </tr>
@@ -2174,7 +2047,7 @@ function TruckCapacityBar({
                     })}
                   </tr>
                 ))}
-                <tr className="bg-stone-100">
+                <tr className="at-total bg-stone-100">
                   <td className="px-3 py-1.5 font-semibold text-stone-600 w-40">Total (40×1)</td>
                   {visibleProducts.map(p => (
                     <td key={p.id} className="px-2 py-1.5 text-right font-mono tabular-nums font-semibold text-stone-700">
@@ -2194,7 +2067,9 @@ function TruckCapacityBar({
     <div>
       <div className="flex items-center mb-1.5">
         <div className="flex-1 flex items-center justify-between">
-          <span className="text-xs font-sans text-stone-500">Current load</span>
+          {asSection
+            ? <h3 className={SECTION_HEADING}>Current Load</h3>
+            : <span className="text-xs font-sans text-stone-500">Current load</span>}
           <span className={cn('text-xs font-mono tabular-nums', over ? 'text-red-600 font-semibold' : 'text-stone-600')}>
             {load} / {truck.capacity_cases} cs
           </span>
@@ -2351,13 +2226,15 @@ function TruckPanel({ truck, stops, load, orderById, customerById, productById, 
   }, [stops])
 
   const hasWarehouseStop = stops.some(s => s.isWarehouseDrop)
+  const customerStopCount = stops.filter(s => !s.isWarehouseDrop).length
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       {/* Capacity section */}
       <div className="flex-shrink-0 border-b border-stone-100">
-        <div className="px-4 pt-3 pb-2">
+        <div className="px-4 pt-3 pb-3">
           <TruckCapacityBar
+            asSection
             truck={truck}
             load={load}
             productTotals={productTotals}
@@ -2369,8 +2246,8 @@ function TruckPanel({ truck, stops, load, orderById, customerById, productById, 
             orderItemsByOrder={orderItemsByOrder}
           />
         </div>
-        <div className="border-t border-stone-50 px-3 py-2">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-1.5">Notes</p>
+        <div className="border-t border-stone-100 px-4 pt-3 pb-3">
+          <SectionHeading title="Notes" />
           <textarea
             value={note}
             onChange={e => onNoteChange(e.target.value)}
@@ -2390,29 +2267,12 @@ function TruckPanel({ truck, stops, load, orderById, customerById, productById, 
           items={stops.map(s => `stop-${s.deliveryId}`)}
           strategy={verticalListSortingStrategy}
         >
-          <div className="px-3 pt-3 pb-3 space-y-2">
+          {/* Orders */}
+          <div className="px-3 pt-3 pb-3">
+            <div className="px-1"><SectionHeading title="Orders" right={<span className="text-[11px] font-sans text-stone-400">{customerStopCount} stop{customerStopCount !== 1 ? 's' : ''}</span>} /></div>
+            <div className="space-y-2">
           {stops.map((stop, idx) => {
-            if (stop.isWarehouseDrop) {
-              return (
-                <StopCard
-                  key={stop.deliveryId}
-                  stop={stop}
-                  index={idx}
-                  truckId={truck.id}
-                  customerName="Warehouse"
-                  orderItems={[]}
-                  orderTotalCases={0}
-                  empakaNote=""
-                  onEmpakaChange={() => {}}
-                  products={products}
-                  productById={productById}
-                  onRemove={() => onRemoveStop(stop.deliveryId)}
-                  onUpdateDeliveryItems={(items) => onUpdateDeliveryItems(stop.deliveryId, items)}
-                  onUpdateOrderItems={() => Promise.resolve()}
-                  onToggleEmpako={() => Promise.resolve()}
-                />
-              )
-            }
+            if (stop.isWarehouseDrop) return null
             const order    = orderById.get(stop.orderId!)
             const customer = customerById.get(order?.customer_id ?? -1)
             const rawOrderItems = orderItemsByOrder[stop.orderId!] ?? []
@@ -2440,20 +2300,40 @@ function TruckPanel({ truck, stops, load, orderById, customerById, productById, 
               />
             )
           })}
+            </div>
+            {customerStopCount === 0 && (
+              <div className="flex flex-col items-center justify-center h-24 text-stone-300 border border-dashed border-stone-200 rounded-lg">
+                <p className="text-xs font-sans">No orders on this truck yet</p>
+              </div>
+            )}
           </div>
-        </SortableContext>
 
-        {stops.length === 0 && (
-          <div className="flex flex-col items-center justify-center h-40 text-stone-300">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            <p className="text-xs font-sans mt-2">Drop orders here</p>
-          </div>
-        )}
-
-        {!hasWarehouseStop && (
-          <div className="px-4 py-3 border-t border-stone-100">
+          {/* Warehouse */}
+          <div className="px-3 pt-3 pb-3 border-t border-stone-100">
+            <div className="px-1"><SectionHeading title="Warehouse" /></div>
+            {stops.map((stop, idx) => {
+              if (!stop.isWarehouseDrop) return null
+              return (
+                <StopCard
+                  key={stop.deliveryId}
+                  stop={stop}
+                  index={idx}
+                  truckId={truck.id}
+                  customerName="Warehouse"
+                  orderItems={[]}
+                  orderTotalCases={0}
+                  empakaNote=""
+                  onEmpakaChange={() => {}}
+                  products={products}
+                  productById={productById}
+                  onRemove={() => onRemoveStop(stop.deliveryId)}
+                  onUpdateDeliveryItems={(items) => onUpdateDeliveryItems(stop.deliveryId, items)}
+                  onUpdateOrderItems={() => Promise.resolve()}
+                  onToggleEmpako={() => Promise.resolve()}
+                />
+              )
+            })}
+            {!hasWarehouseStop && (
             <button
               onClick={onDropClick}
               className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold font-sans text-stone-500 bg-stone-50 hover:bg-stone-100 border border-stone-200 hover:border-stone-300 rounded-lg transition-colors"
@@ -2464,162 +2344,17 @@ function TruckPanel({ truck, stops, load, orderById, customerById, productById, 
               </svg>
               Add Warehouse Delivery
             </button>
+            )}
           </div>
-        )}
-
+        </SortableContext>
       </div>
     </div>
   )
 }
 
-// ── StopEditDialog ────────────────────────────────────────────────────────────
-
-function StopEditDialog({
-  open, onClose, stop, orderItems, products, onSaveOrderItem, onSaveDelivery, onToggleEmpako,
-}: {
-  open: boolean
-  onClose: () => void
-  stop: TruckStop
-  orderItems: { productId: string; cases: number; empako?: boolean }[]
-  products: DeliveryProduct[]
-  onSaveOrderItem: (productId: string, cases: number) => Promise<void>
-  onSaveDelivery: (items: { productId: string; cases: number }[]) => Promise<void>
-  onToggleEmpako: (productId: string, empako: boolean) => Promise<void>
-}) {
-  const [amounts, setAmounts] = useState<Record<string, string>>({})
-  const [empakoState, setEmpakoState] = useState<Record<string, boolean>>({})
-  const [saving, setSaving] = useState(false)
-
-  const orderTotal = useMemo(() => orderItems.reduce((s, i) => s + i.cases, 0), [orderItems])
-  const deliveryTotal = useMemo(() => stop.items.reduce((s, i) => s + i.cases, 0), [stop.items])
-  const isPartial = orderTotal > 0 && deliveryTotal < orderTotal
-
-  const orderMap = useMemo(() => {
-    const m: Record<string, number> = {}
-    for (const i of orderItems) m[i.productId] = i.cases
-    return m
-  }, [orderItems])
-
-  useEffect(() => {
-    if (open) {
-      const vals: Record<string, string> = {}
-      const emp: Record<string, boolean> = {}
-      if (isPartial) {
-        for (const i of stop.items) vals[i.productId] = String(i.cases)
-      } else {
-        for (const i of orderItems) vals[i.productId] = String(i.cases)
-      }
-      for (const i of orderItems) emp[i.productId] = i.empako ?? false
-      setAmounts(vals)
-      setEmpakoState(emp)
-    }
-  }, [open, orderItems, stop.items])
-
-  async function handleSave() {
-    setSaving(true)
-
-    if (isPartial) {
-      // Partial: only update this truck's delivery; order total stays unchanged
-      const newDelivery = products
-        .map(p => ({ productId: p.id, cases: parseInt(amounts[p.id] ?? '0') || 0 }))
-        .filter(i => i.cases > 0)
-      await onSaveDelivery(newDelivery)
-    } else {
-      // Full: update order items and keep delivery in sync
-      const promises: Promise<void>[] = []
-      for (const p of products) {
-        const newVal = parseInt(amounts[p.id] ?? '0') || 0
-        const oldVal = orderItems.find(i => i.productId === p.id)?.cases ?? 0
-        if (newVal !== oldVal) promises.push(onSaveOrderItem(p.id, newVal))
-
-        if (!SPREAD_PRODUCT_IDS.has(p.id)) {
-          const newEmp = empakoState[p.id] ?? false
-          const oldEmp = orderItems.find(i => i.productId === p.id)?.empako ?? false
-          if (newEmp !== oldEmp) promises.push(onToggleEmpako(p.id, newEmp))
-        }
-      }
-      await Promise.all(promises)
-      const newDelivery = products
-        .map(p => ({ productId: p.id, cases: parseInt(amounts[p.id] ?? '0') || 0 }))
-        .filter(i => i.cases > 0)
-      await onSaveDelivery(newDelivery)
-    }
-
-    setSaving(false)
-    onClose()
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={v => { if (!v) onClose() }}>
-      <DialogContent className="max-w-sm max-h-[90svh] grid-rows-[auto_auto_1fr_auto]">
-        <DialogHeader>
-          <DialogTitle>{isPartial ? 'Edit Partial Delivery' : 'Edit Order'}</DialogTitle>
-        </DialogHeader>
-        <p className="text-xs text-stone-400 font-sans -mt-1">
-          {isPartial
-            ? <>Editing changes the amount on <span className="font-medium text-stone-600">this truck only</span>. The original order total stays unchanged.</>
-            : <>Editing changes the <span className="font-medium text-stone-600">order amount</span>. The delivery updates automatically.</>}
-        </p>
-        <div className="min-h-0 overflow-y-auto border border-stone-100 rounded-xl">
-          <div className="grid grid-cols-[1fr_44px_80px] px-4 py-2 bg-stone-50 border-b border-stone-100 text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans gap-2">
-            <span>Product</span>
-            <span className="text-center">40x1</span>
-            <span className="text-right">Amount</span>
-          </div>
-          {products.map(p => {
-            const val = amounts[p.id] ?? '0'
-            const n = parseInt(val) || 0
-            const isActive = n > 0
-            const isEmpako = empakoState[p.id] ?? false
-            const isSpread = SPREAD_PRODUCT_IDS.has(p.id)
-            const maxVal = isPartial ? (orderMap[p.id] ?? undefined) : undefined
-            return (
-              <div
-                key={p.id}
-                className={cn(
-                  'grid grid-cols-[1fr_44px_80px] items-center px-4 py-2 border-b border-stone-50 last:border-0 gap-2',
-                  isEmpako && isActive ? 'bg-amber-50/40' : isActive ? 'bg-emerald-50/40' : '',
-                )}
-              >
-                <span className={cn('text-sm font-sans truncate', isActive ? 'text-stone-800 font-medium' : 'text-stone-400')}>
-                  {getProductAbbr(p)}
-                </span>
-                {isSpread ? (
-                  <div className="text-center text-stone-300 text-xs select-none">—</div>
-                ) : (
-                  <div className="flex justify-center">
-                    <input
-                      type="checkbox"
-                      checked={isEmpako}
-                      onChange={e => setEmpakoState(prev => ({ ...prev, [p.id]: e.target.checked }))}
-                      className="w-4 h-4 accent-orange-500 cursor-pointer"
-                    />
-                  </div>
-                )}
-                <input
-                  type="number" min={0} max={maxVal} value={val}
-                  onChange={e => setAmounts(prev => ({ ...prev, [p.id]: e.target.value }))}
-                  onFocus={e => e.target.select()}
-                  className="w-full px-2 py-1 text-sm font-mono text-right border border-stone-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-stone-300 [appearance:auto]"
-                />
-              </div>
-            )
-          })}
-        </div>
-        <DialogFooter>
-          <button onClick={onClose} className="px-4 py-2 text-sm font-sans font-medium text-stone-500 hover:text-stone-700 transition-colors">Cancel</button>
-          <button onClick={handleSave} disabled={saving} className="px-5 py-2 text-sm font-semibold font-sans rounded-xl bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-50 transition-colors">
-            {saving ? 'Saving…' : 'Save'}
-          </button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 // ── StopCard (sortable within truck) ─────────────────────────────────────────
 
-function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCases, empakaNote, defaultEmpakaName, onEmpakaChange, products, productById, onRemove, onUpdateDeliveryItems, onUpdateOrderItems, onToggleEmpako }: {
+function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCases, empakaNote, defaultEmpakaName, onEmpakaChange, products, productById, onRemove }: {
   stop: TruckStop
   index: number
   truckId: number
@@ -2636,7 +2371,6 @@ function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCa
   onUpdateOrderItems: (productId: string, cases: number) => Promise<void>
   onToggleEmpako: (productId: string, empako: boolean) => Promise<void>
 }) {
-  const [editOpen, setEditOpen] = useState(false)
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `stop-${stop.deliveryId}`,
@@ -2647,7 +2381,6 @@ function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCa
 
   const stopCases = stop.items.reduce((s, i) => s + i.cases, 0)
   const isPartial = !stop.isWarehouseDrop && orderTotalCases > 0 && stopCases < orderTotalCases
-  const showButtons = !stop.isWarehouseDrop && !stop.finalized
   const hasEmpako = !stop.isWarehouseDrop && orderItems.some(i => i.empako)
 
   return (
@@ -2688,14 +2421,6 @@ function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCa
           </div>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0 mt-0.5">
-          {showButtons && (
-            <button
-              onClick={() => setEditOpen(true)}
-              className="px-2 py-0.5 text-[11px] font-semibold font-sans rounded-md bg-stone-50 text-stone-600 hover:bg-stone-100 transition-colors"
-            >
-              Edit
-            </button>
-          )}
           {!stop.finalized && (
             <button
               onClick={onRemove}
@@ -2747,7 +2472,7 @@ function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCa
               <tbody>
                 <tr>
                   {tableProds.map(p => {
-                    const val = isPartial ? (dlvMap[p.id] ?? 0) : (ordMap[p.id] ?? 0)
+                    const val = dlvMap[p.id] ?? 0 // what is on this truck
                     return (
                       <td key={p.id} className={cn('px-2 py-1.5 text-center font-mono tabular-nums', val > 0 ? 'font-bold text-stone-700' : 'text-stone-300')}>
                         {val}
@@ -2762,16 +2487,6 @@ function StopCard({ stop, index, truckId, customerName, orderItems, orderTotalCa
         )
       })()}
 
-      <StopEditDialog
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        stop={stop}
-        orderItems={orderItems}
-        products={products}
-        onSaveOrderItem={onUpdateOrderItems}
-        onSaveDelivery={onUpdateDeliveryItems}
-        onToggleEmpako={onToggleEmpako}
-      />
     </div>
   )
 }
@@ -2819,7 +2534,7 @@ function FulfilledOrderCard({
               Fulfilled
             </span>
           </div>
-          <p className="text-[11px] font-sans text-stone-400 mt-0.5">{orderDateLabel(order, viewingDate)}</p>
+          <p className="text-[11px] font-sans text-stone-400 mt-0.5">{orderDateLabel(order)}</p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
           <span className="text-xs font-mono text-stone-400 tabular-nums">{totalCases} cs</span>
@@ -3125,7 +2840,7 @@ function PartialDialog({
           <button
             onClick={handleSubmit}
             disabled={submitting || !selectedOrderId || !selectedTruckId || totalSend === 0 || hasInventoryViolation}
-            className="px-4 py-2 text-sm font-semibold font-sans rounded-lg bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-40 transition-colors"
+            className="px-4 py-2 text-sm font-semibold font-sans rounded-lg bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-40 transition-colors"
           >
             {submitting ? 'Creating…' : 'Create Delivery'}
           </button>
@@ -3178,10 +2893,10 @@ function WarehouseDropDialog({
     return base
   }, [selectedTruckId, truckProductTotals, amounts])
 
-  // Products that have warehouse data
+  // Products the warehouse needs, plus any product with stock left to send
   const warehouseProducts = products.filter(p => {
     const w = warehouse[p.id]
-    return w && (w.pickup > 0 || w.stock > 0)
+    return (w && (w.pickup > 0 || w.stock > 0)) || (remainingInventory[p.id] ?? 0) > 0
   })
 
   const hasInventoryViolation = warehouseProducts.some(p => {
@@ -3254,7 +2969,7 @@ function WarehouseDropDialog({
               </thead>
               <tbody>
                 {warehouseProducts.map(p => {
-                  const w = warehouse[p.id]!
+                  const w = warehouse[p.id] ?? { pickup: 0, stock: 0 }
                   const avail = remainingInventory[p.id] ?? 0
                   const alreadyDropped = dropsByProduct[p.id] ?? 0
                   const needed = Math.max(0, w.pickup - w.stock - alreadyDropped)
@@ -3318,7 +3033,7 @@ function WarehouseDropDialog({
           <button
             onClick={handleSubmit}
             disabled={submitting || !selectedTruckId || totalCases === 0 || hasInventoryViolation}
-            className="px-4 py-2 text-sm font-semibold font-sans rounded-lg bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-40 transition-colors"
+            className="px-4 py-2 text-sm font-semibold font-sans rounded-lg bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-40 transition-colors"
           >
             {submitting ? 'Saving…' : 'Add Drop'}
           </button>
@@ -3479,7 +3194,7 @@ function NewOrderDialog({
         <div className="min-h-0 overflow-y-auto space-y-4">
           {/* Customer */}
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-1.5">Customer</p>
+            <p className="text-xs font-medium text-stone-500 font-sans mb-1.5">Customer</p>
             {addingCustomer ? (
               <div className="flex gap-2">
                 <input
@@ -3497,7 +3212,7 @@ function NewOrderDialog({
                 <button
                   onClick={handleSaveCustomer}
                   disabled={savingCustomer || !newCustomerName.trim()}
-                  className="px-3 py-2 text-xs font-semibold font-sans rounded-lg bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-50 transition-colors"
+                  className="px-3 py-2 text-xs font-semibold font-sans rounded-lg bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-50 transition-colors"
                 >
                   {savingCustomer ? '…' : 'Add'}
                 </button>
@@ -3532,7 +3247,7 @@ function NewOrderDialog({
 
           {/* Delivery date */}
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-1.5">Delivery Date</p>
+            <p className="text-xs font-medium text-stone-500 font-sans mb-1.5">Delivery Date</p>
             <div className="flex gap-1 mb-2">
               {(['specific', 'range'] as const).map(t => (
                 <button
@@ -3577,9 +3292,9 @@ function NewOrderDialog({
 
           {/* Items */}
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-1.5">Items</p>
+            <p className="text-xs font-medium text-stone-500 font-sans mb-1.5">Items</p>
             <div className="border border-stone-100 rounded-xl overflow-hidden">
-              <div className="grid grid-cols-[1fr_56px_100px] px-4 py-2 bg-stone-50 border-b border-stone-100 text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans">
+              <div className="grid grid-cols-[1fr_56px_100px] px-4 py-2 bg-stone-50 border-b border-stone-100 text-xs font-medium text-stone-500 font-sans">
                 <span>Product</span>
                 <span className="text-center">40x1</span>
                 <span className="text-right">Cases</span>
@@ -3629,7 +3344,7 @@ function NewOrderDialog({
 
           {/* Notes */}
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-1.5">Notes</p>
+            <p className="text-xs font-medium text-stone-500 font-sans mb-1.5">Notes</p>
             <textarea
               value={notes}
               onChange={e => setNotes(e.target.value)}
@@ -3651,7 +3366,7 @@ function NewOrderDialog({
           </button>
           <button
             onClick={handleSave} disabled={saving}
-            className="px-5 py-2 text-sm font-semibold font-sans rounded-xl bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-50 transition-colors"
+            className="px-5 py-2 text-sm font-semibold font-sans rounded-xl bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-50 transition-colors"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>

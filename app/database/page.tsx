@@ -1,11 +1,6 @@
-export const dynamic = 'force-dynamic'
+import { redirect } from 'next/navigation'
 
-import { createServerClient } from '@/lib/supabase-server'
-import { FormulasPage } from './FormulasPage'
-import type { ConfigRow } from '@/lib/types'
-
-export default async function Page() {
-  const supabase = createServerClient()
-  const { data } = await supabase.from('config').select('*').order('key')
-  return <FormulasPage initialRows={(data ?? []) as ConfigRow[]} />
+// Formulas moved to Settings; keep old links working
+export default function Page() {
+  redirect('/settings')
 }

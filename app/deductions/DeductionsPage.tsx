@@ -2,7 +2,8 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { AgGridReact } from 'ag-grid-react'
-import { ModuleRegistry, AllCommunityModule, themeQuartz, type ColDef, type CellValueChangedEvent, type IsFullWidthRowParams } from 'ag-grid-community'
+import { ModuleRegistry, AllCommunityModule, type ColDef, type CellValueChangedEvent, type IsFullWidthRowParams } from 'ag-grid-community'
+import { airtableGridTheme, GRID_ROW_HEIGHT, GRID_HEADER_HEIGHT } from '@/lib/grid-theme'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -234,7 +235,7 @@ export function DeductionsPage({ employees }: Props) {
         singleClickEdit: true,
         valueFormatter: pesoFormatter,
         cellStyle: lockedByAutoCompute
-          ? { color: '#a8a29e', fontStyle: 'italic' as const }
+          ? { color: '#9297a0', fontStyle: 'italic' as const }
           : undefined,
         valueSetter: (params) => {
           const val = parseFloat(params.newValue)
@@ -273,9 +274,9 @@ export function DeductionsPage({ employees }: Props) {
 
   return (
     <div className="h-[calc(100vh-3rem)] bg-canvas flex flex-col">
-      <div className="flex-shrink-0 bg-canvas border-b border-stone-200/60 shadow-sm">
+      <div className="flex-shrink-0 bg-canvas border-b border-stone-200">
         <div className="px-6 py-3 flex items-center gap-4">
-          <h1 className="font-display text-xl font-semibold text-stone-800 tracking-tight">Deductions</h1>
+          <h1 className="text-[21px] leading-7 font-medium text-stone-800">Deductions</h1>
           <WednesdayPicker value={selectedWeek} options={WEDNESDAYS} onChange={setSelectedWeek} />
           {tagInfo.label && (
             <span className="text-stone-500 font-sans text-sm">· {tagInfo.label}</span>
@@ -310,11 +311,11 @@ export function DeductionsPage({ employees }: Props) {
         ) : (
           <div className="h-full">
             <AgGridReact<DeductionRow>
-              theme={themeQuartz}
+              theme={airtableGridTheme}
               columnDefs={colDefs}
               rowData={rowData}
-              rowHeight={42}
-              headerHeight={42}
+              rowHeight={GRID_ROW_HEIGHT}
+              headerHeight={GRID_HEADER_HEIGHT}
               onCellValueChanged={handleCellValueChanged}
               isFullWidthRow={isFullWidthRow}
               fullWidthCellRenderer={fullWidthCellRenderer}

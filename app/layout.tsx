@@ -1,25 +1,8 @@
 import type { Metadata } from 'next'
-import { Fraunces, DM_Sans, JetBrains_Mono } from 'next/font/google'
 import { Navbar } from '@/components/Navbar'
 import { CompanyProvider } from '@/lib/company-context'
 import { createServerClient } from '@/lib/supabase-server'
 import './globals.css'
-
-const fraunces = Fraunces({
-  variable: '--font-fraunces',
-  subsets: ['latin'],
-  axes: ['opsz'],
-})
-
-const dmSans = DM_Sans({
-  variable: '--font-dm-sans',
-  subsets: ['latin'],
-})
-
-const jetbrainsMono = JetBrains_Mono({
-  variable: '--font-jetbrains-mono',
-  subsets: ['latin'],
-})
 
 export const metadata: Metadata = {
   title: "Annie's Candy — Payroll",
@@ -43,9 +26,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html
       lang="en"
-      className={`${fraunces.variable} ${dmSans.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className="h-full antialiased"
     >
-      <body className="min-h-full flex flex-col bg-canvas text-stone-800">
+      <body className="min-h-full flex flex-col bg-canvas text-stone-800 text-sm">
         <CompanyProvider companies={companies}>
           <Navbar />
           <div className="pt-12 flex flex-col flex-1">{children}</div>

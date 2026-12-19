@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createServerClient } from '@/lib/supabase-server'
 import { DashboardPage } from './DashboardPage'
 import type { DeliveryProduct, Customer, Truck, Order, OrderItem, Delivery, DeliveryItem, WarehouseDrop, BodegaRow } from '@/lib/delivery-types'
@@ -23,9 +24,9 @@ function isValidDate(s: string): boolean {
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ date?: string }>
+  searchParams: Promise<{ date?: string; truck?: string; view?: string }>
 }) {
-  const { date: dateParam } = await searchParams
+  const { date: dateParam, truck: truckParam, view: viewParam } = await searchParams
   const date = dateParam && isValidDate(dateParam) ? dateParam : getTomorrow()
 
   const supabase = createServerClient()
@@ -126,9 +127,15 @@ export default async function Page({
     }
   })
 
+  // Key on a fingerprint of the data, so a live refresh rebuilds the page only when something changed
+  const loadedAt = `${date}:` + createHash('sha1').update(JSON.stringify([
+    products, availableTrucks, customers, regularOrders, allOrderItems, allOrderDeliveries,
+    allDeliveryItemsRaw, inventory, warehouse, warehouseDropsRaw, bodegaRows,
+  ])).digest('hex').slice(0, 16)
+
   return (
     <DashboardPage
-      key={date}
+      key={loadedAt}
       products={(products ?? []) as DeliveryProduct[]}
       trucks={availableTrucks as Truck[]}
       customers={(customers ?? []) as Customer[]}
@@ -144,6 +151,8 @@ export default async function Page({
       warehouseDrops={(warehouseDropsRaw ?? []) as WarehouseDrop[]}
       initialBodegas={bodegaRows}
       date={date}
+      initialTruckId={truckParam ? Number(truckParam) : null}
+      initialView={viewParam === 'summary' ? 'summary' : null}
     />
   )
 }

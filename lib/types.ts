@@ -103,13 +103,20 @@ export type PayrollConfig = {
   COIN_QUOTA_THRESHOLD: number
   COIN_QUOTA_HIGH: number
   COIN_QUOTA_LOW: number
+  /** Wage that candy and combo workers' night shift and holiday bonuses are based on */
+  BONUS_WAGE: number
+  XL_THRESHOLD_1: number
+  XL_THRESHOLD_2: number
+  XL_RATE_1: number
+  XL_RATE_2: number
+  XL_RATE_3: number
 }
 
-export const PIECEWISE_PREFIXES = ['KING', 'JR', 'SP', 'COINS'] as const
+export const PIECEWISE_PREFIXES = ['KING', 'JR', 'SP', 'XL', 'COINS'] as const
 export type PiecewiseType = (typeof PIECEWISE_PREFIXES)[number]
 
 export const COMBO_PREFIX = 'COMBO'
-export const DAILY_EXCLUDED_PREFIXES = ['KING', 'JR', 'SP', 'COINS', 'COMBO']
+export const DAILY_EXCLUDED_PREFIXES = ['KING', 'JR', 'SP', 'XL', 'COINS', 'COMBO']
 
 export type JobColorType = CandyType | 'OFFICE' | 'PRODUCTION'
 
@@ -123,14 +130,14 @@ type ColorConfig = {
 }
 
 export const JOB_COLOR_CONFIG: Record<JobColorType, ColorConfig> = {
-  KING:       { dot: 'bg-red-500',    text: 'text-red-600',    border: 'border-red-200',    headerBg: 'bg-red-50',    badge: 'bg-red-100 text-red-700',    ringColor: 'ring-red-400' },
-  JR:         { dot: 'bg-blue-600',   text: 'text-blue-700',   border: 'border-blue-200',   headerBg: 'bg-blue-50',   badge: 'bg-blue-100 text-blue-700',   ringColor: 'ring-blue-400' },
-  SP:         { dot: 'bg-emerald-600',text: 'text-emerald-700',border: 'border-emerald-200',headerBg: 'bg-emerald-50',badge: 'bg-emerald-100 text-emerald-700',ringColor: 'ring-emerald-400' },
-  COMBO:      { dot: 'bg-violet-600', text: 'text-violet-700', border: 'border-violet-200', headerBg: 'bg-violet-50', badge: 'bg-violet-100 text-violet-700', ringColor: 'ring-violet-400' },
-  COINS:      { dot: 'bg-amber-500',  text: 'text-amber-700',  border: 'border-amber-200',  headerBg: 'bg-amber-50',  badge: 'bg-amber-100 text-amber-700',  ringColor: 'ring-amber-400' },
-  XL:         { dot: 'bg-cyan-600',   text: 'text-cyan-700',   border: 'border-cyan-200',   headerBg: 'bg-cyan-50',   badge: 'bg-cyan-100 text-cyan-700',   ringColor: 'ring-cyan-400' },
-  OFFICE:     { dot: 'bg-indigo-500', text: 'text-indigo-700', border: 'border-indigo-200', headerBg: 'bg-indigo-50', badge: 'bg-indigo-100 text-indigo-700', ringColor: 'ring-indigo-400' },
-  PRODUCTION: { dot: 'bg-orange-400', text: 'text-orange-700', border: 'border-orange-200', headerBg: 'bg-orange-50', badge: 'bg-orange-100 text-orange-700', ringColor: 'ring-orange-400' },
+  KING:       { dot: 'bg-at-red-500',    text: 'text-at-red-700',    border: 'border-at-red-200',    headerBg: 'bg-at-red-50',    badge: 'bg-at-red-100 text-at-red-700',    ringColor: 'ring-at-red-400' },
+  JR:         { dot: 'bg-at-blue-600',   text: 'text-at-blue-700',   border: 'border-at-blue-200',   headerBg: 'bg-at-blue-50',   badge: 'bg-at-blue-100 text-at-blue-700',   ringColor: 'ring-at-blue-400' },
+  SP:         { dot: 'bg-at-green-600',text: 'text-at-green-700',border: 'border-at-green-200',headerBg: 'bg-at-green-50',badge: 'bg-at-green-100 text-at-green-700',ringColor: 'ring-at-green-400' },
+  COMBO:      { dot: 'bg-at-pink-600', text: 'text-at-pink-700', border: 'border-at-pink-200', headerBg: 'bg-at-pink-50', badge: 'bg-at-pink-100 text-at-pink-700', ringColor: 'ring-at-pink-400' },
+  COINS:      { dot: 'bg-at-yellow-500',  text: 'text-at-yellow-700',  border: 'border-at-yellow-200',  headerBg: 'bg-at-yellow-50',  badge: 'bg-at-yellow-100 text-at-yellow-700',  ringColor: 'ring-at-yellow-400' },
+  XL:         { dot: 'bg-at-teal-600',   text: 'text-at-teal-700',   border: 'border-at-teal-200',   headerBg: 'bg-at-teal-50',   badge: 'bg-at-teal-100 text-at-teal-700',   ringColor: 'ring-at-teal-400' },
+  OFFICE:     { dot: 'bg-at-cobalt-500', text: 'text-at-cobalt-700', border: 'border-at-cobalt-200', headerBg: 'bg-at-cobalt-50', badge: 'bg-at-cobalt-100 text-at-cobalt-700', ringColor: 'ring-at-cobalt-400' },
+  PRODUCTION: { dot: 'bg-at-peach-400', text: 'text-at-peach-700', border: 'border-at-peach-200', headerBg: 'bg-at-peach-50', badge: 'bg-at-peach-100 text-at-peach-700', ringColor: 'ring-at-peach-400' },
 }
 
 export function getDailyJobColor(job: string): 'OFFICE' | 'PRODUCTION' {
@@ -172,57 +179,57 @@ export const CANDY_CONFIG: Record<
   }
 > = {
   KING: {
-    dot: 'bg-red-500',
-    text: 'text-red-600',
-    border: 'border-red-200',
-    headerBg: 'bg-red-50',
-    badge: 'bg-red-100 text-red-700',
-    cardBorderLeft: 'border-l-red-500',
-    ringColor: 'ring-red-400',
+    dot: 'bg-at-red-500',
+    text: 'text-at-red-700',
+    border: 'border-at-red-200',
+    headerBg: 'bg-at-red-50',
+    badge: 'bg-at-red-100 text-at-red-700',
+    cardBorderLeft: 'border-l-at-red-500',
+    ringColor: 'ring-at-red-400',
   },
   JR: {
-    dot: 'bg-blue-600',
-    text: 'text-blue-700',
-    border: 'border-blue-200',
-    headerBg: 'bg-blue-50',
-    badge: 'bg-blue-100 text-blue-700',
-    cardBorderLeft: 'border-l-blue-500',
-    ringColor: 'ring-blue-400',
+    dot: 'bg-at-blue-600',
+    text: 'text-at-blue-700',
+    border: 'border-at-blue-200',
+    headerBg: 'bg-at-blue-50',
+    badge: 'bg-at-blue-100 text-at-blue-700',
+    cardBorderLeft: 'border-l-at-blue-500',
+    ringColor: 'ring-at-blue-400',
   },
   SP: {
-    dot: 'bg-emerald-600',
-    text: 'text-emerald-700',
-    border: 'border-emerald-200',
-    headerBg: 'bg-emerald-50',
-    badge: 'bg-emerald-100 text-emerald-700',
-    cardBorderLeft: 'border-l-emerald-500',
-    ringColor: 'ring-emerald-400',
+    dot: 'bg-at-green-600',
+    text: 'text-at-green-700',
+    border: 'border-at-green-200',
+    headerBg: 'bg-at-green-50',
+    badge: 'bg-at-green-100 text-at-green-700',
+    cardBorderLeft: 'border-l-at-green-500',
+    ringColor: 'ring-at-green-400',
   },
   COMBO: {
-    dot: 'bg-violet-600',
-    text: 'text-violet-700',
-    border: 'border-violet-200',
-    headerBg: 'bg-violet-50',
-    badge: 'bg-violet-100 text-violet-700',
-    cardBorderLeft: 'border-l-violet-500',
-    ringColor: 'ring-violet-400',
+    dot: 'bg-at-pink-600',
+    text: 'text-at-pink-700',
+    border: 'border-at-pink-200',
+    headerBg: 'bg-at-pink-50',
+    badge: 'bg-at-pink-100 text-at-pink-700',
+    cardBorderLeft: 'border-l-at-pink-500',
+    ringColor: 'ring-at-pink-400',
   },
   COINS: {
-    dot: 'bg-amber-500',
-    text: 'text-amber-700',
-    border: 'border-amber-200',
-    headerBg: 'bg-amber-50',
-    badge: 'bg-amber-100 text-amber-700',
-    cardBorderLeft: 'border-l-amber-500',
-    ringColor: 'ring-amber-400',
+    dot: 'bg-at-yellow-500',
+    text: 'text-at-yellow-700',
+    border: 'border-at-yellow-200',
+    headerBg: 'bg-at-yellow-50',
+    badge: 'bg-at-yellow-100 text-at-yellow-700',
+    cardBorderLeft: 'border-l-at-yellow-500',
+    ringColor: 'ring-at-yellow-400',
   },
   XL: {
-    dot: 'bg-cyan-600',
-    text: 'text-cyan-700',
-    border: 'border-cyan-200',
-    headerBg: 'bg-cyan-50',
-    badge: 'bg-cyan-100 text-cyan-700',
-    cardBorderLeft: 'border-l-cyan-500',
-    ringColor: 'ring-cyan-400',
+    dot: 'bg-at-teal-600',
+    text: 'text-at-teal-700',
+    border: 'border-at-teal-200',
+    headerBg: 'bg-at-teal-50',
+    badge: 'bg-at-teal-100 text-at-teal-700',
+    cardBorderLeft: 'border-l-at-teal-500',
+    ringColor: 'ring-at-teal-400',
   },
 }

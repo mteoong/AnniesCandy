@@ -3,12 +3,14 @@
 import { useState, useRef, useCallback, useMemo } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import {
-  ModuleRegistry, AllCommunityModule, themeQuartz,
-  type ColDef, type CellValueChangedEvent, type GetRowIdParams,
+  ModuleRegistry, AllCommunityModule, type ColDef, type CellValueChangedEvent, type GetRowIdParams,
 } from 'ag-grid-community'
+import { airtableGridTheme, GRID_ROW_HEIGHT, GRID_HEADER_HEIGHT } from '@/lib/grid-theme'
 import { supabase } from '@/lib/supabase'
 import { useCompany } from '@/lib/company-context'
 import type { Employee } from '@/lib/types'
+import { getJobColorConfig } from '@/lib/types'
+import { cn } from '@/lib/utils'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -37,7 +39,7 @@ const EMPTY_FORM: EmpForm = {
 }
 
 const INPUT = 'px-3 py-1.5 text-sm font-sans border border-stone-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-stone-300 bg-white text-stone-700 w-full'
-const LABEL = 'block text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans mb-1'
+const LABEL = 'block text-xs font-medium text-stone-500 font-sans mb-1'
 
 function AddEmployeeModal({
   defaultCompany,
@@ -96,8 +98,8 @@ function AddEmployeeModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative bg-white rounded-2xl shadow-2xl border border-stone-200 w-full max-w-2xl mx-4 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-        <h2 className="font-display text-lg font-semibold text-stone-800">Add Employee</h2>
+      <div className="relative bg-white rounded-lg shadow-2xl border border-stone-200 w-full max-w-2xl mx-4 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <h2 className="text-[17px] font-medium text-stone-900">Add Employee</h2>
 
         <div className="grid grid-cols-3 gap-3">
           <div>
@@ -177,7 +179,7 @@ function AddEmployeeModal({
           <button
             onClick={handleSubmit}
             disabled={saving}
-            className="px-5 py-1.5 text-sm font-semibold font-sans rounded-xl bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-50 transition-colors"
+            className="px-5 py-1.5 text-sm font-semibold font-sans rounded-xl bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-50 transition-colors"
           >
             {saving ? 'Adding…' : 'Add Employee'}
           </button>
@@ -201,8 +203,8 @@ function DeleteConfirmModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" onClick={onCancel} />
-      <div className="relative bg-white rounded-2xl shadow-2xl border border-stone-200 w-full max-w-sm mx-4 p-6 space-y-4">
-        <h2 className="font-display text-lg font-semibold text-stone-800">Delete Employee</h2>
+      <div className="relative bg-white rounded-lg shadow-2xl border border-stone-200 w-full max-w-sm mx-4 p-6 space-y-4">
+        <h2 className="text-[17px] font-medium text-stone-900">Delete Employee</h2>
         <p className="text-sm text-stone-600 font-sans">This will permanently delete the employee and cannot be undone.</p>
         <div className="flex justify-end gap-2">
           <button
@@ -235,6 +237,8 @@ export function EmployeesPage({ initialEmployees }: Props) {
   const [showAddModal, setShowAddModal] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [search, setSearch] = useState('')
+  const [matchCount, setMatchCount] = useState<number | null>(null)
 
   const { selectedCompany } = useCompany()
 
@@ -313,11 +317,19 @@ export function EmployeesPage({ initialEmployees }: Props) {
   const colDefs = useMemo((): ColDef<Employee>[] => [
     {
       field: 'employee_id', headerName: 'ID', width: 70, editable: false,
-      cellStyle: { fontFamily: 'monospace', color: '#a8a29e' },
+      cellStyle: { color: '#9297a0', fontVariantNumeric: 'tabular-nums' },
     },
     { field: 'last_name', headerName: 'Last Name', editable: true, flex: 1, minWidth: 120 },
     { field: 'first_name', headerName: 'First Name', editable: true, flex: 1, minWidth: 110 },
-    { field: 'job', headerName: 'Job', editable: true, width: 140, cellStyle: { fontFamily: 'monospace' } },
+    {
+      field: 'job', headerName: 'Job', editable: true, width: 150,
+      // Airtable single-select chip
+      cellRenderer: (p: { value?: string }) => p.value ? (
+        <span className={cn('inline-flex items-center h-[22px] px-2.5 rounded-full text-xs font-medium leading-none', getJobColorConfig(p.value).badge)}>
+          {p.value}
+        </span>
+      ) : null,
+    },
     {
       field: 'daily_salary', headerName: 'Salary', editable: true, width: 110,
       cellDataType: 'number',
@@ -339,13 +351,41 @@ export function EmployeesPage({ initialEmployees }: Props) {
 
   return (
     <div className="h-[calc(100vh-3rem)] bg-canvas flex flex-col">
-      <div className="flex-shrink-0 bg-canvas border-b border-stone-200/60 shadow-sm px-6 py-3 flex items-center justify-between">
-        <h1 className="font-display text-xl font-semibold text-stone-800 tracking-tight">Employees</h1>
+      <div className="flex-shrink-0 bg-canvas border-b border-stone-200 px-6 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <h1 className="text-[21px] leading-7 font-medium text-stone-800">Employees</h1>
+          <div className="relative">
+            <svg className="absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400 pointer-events-none" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') setSearch('') }}
+              placeholder="Search name, job, ID, SSS…"
+              aria-label="Search employees"
+              className="w-72 pl-8 pr-8 py-1.5 text-sm rounded-md border border-stone-200 bg-white text-stone-800 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-at-primary/30 focus:border-at-primary [&::-webkit-search-cancel-button]:hidden"
+            />
+            {search && (
+              <button
+                onClick={() => setSearch('')}
+                aria-label="Clear search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-stone-400 hover:text-stone-700 hover:bg-stone-100"
+              >
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+              </button>
+            )}
+          </div>
+          {search.trim() && matchCount !== null && (
+            <span className="text-xs text-stone-500 tabular-nums">
+              {matchCount} {matchCount === 1 ? 'match' : 'matches'}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-3">
           {saving && <span className="text-stone-400 text-xs font-mono">saving…</span>}
           <button
             onClick={() => setShowAddModal(true)}
-            className="flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold font-sans rounded-xl bg-stone-800 text-white hover:bg-stone-700 transition-colors"
+            className="flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold font-sans rounded-xl bg-at-primary text-white hover:bg-at-primary-hover transition-colors"
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 5v14M5 12h14" />
@@ -358,11 +398,13 @@ export function EmployeesPage({ initialEmployees }: Props) {
       <div className="flex-1 min-h-0 px-6 py-4">
         <AgGridReact<Employee>
           ref={gridRef}
-          theme={themeQuartz}
+          theme={airtableGridTheme}
           columnDefs={colDefs}
           rowData={companyEmployees}
-          rowHeight={42}
-          headerHeight={42}
+          quickFilterText={search}
+          onModelUpdated={(e) => setMatchCount(e.api.getDisplayedRowCount())}
+          rowHeight={GRID_ROW_HEIGHT}
+          headerHeight={GRID_HEADER_HEIGHT}
           getRowId={getRowId}
           onCellValueChanged={handleCellValueChanged}
           singleClickEdit

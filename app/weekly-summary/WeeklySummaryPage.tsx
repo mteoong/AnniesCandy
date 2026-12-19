@@ -3,9 +3,9 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import {
-  ModuleRegistry, AllCommunityModule, themeQuartz,
-  type ColDef, type IsFullWidthRowParams,
+  ModuleRegistry, AllCommunityModule, type ColDef, type IsFullWidthRowParams,
 } from 'ag-grid-community'
+import { airtableGridTheme, SUMMARY_ROW_STYLE, GRID_ROW_HEIGHT, GRID_HEADER_HEIGHT } from '@/lib/grid-theme'
 import { supabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 import { formatPeso, getWeekEnd, getWeekDates, listWednesdays } from '@/lib/payroll'
@@ -267,17 +267,17 @@ function SummaryModal({
     setExporting(false)
   }
 
-  const TH = 'px-3 py-2 text-left text-[10px] font-semibold uppercase tracking-wider text-stone-400 font-sans whitespace-nowrap'
+  const TH = 'px-3 py-2 text-left text-xs font-medium text-stone-500 font-sans whitespace-nowrap'
   const TD = 'px-3 py-2 text-xs font-mono whitespace-nowrap'
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative bg-white rounded-2xl shadow-2xl border border-stone-200 w-full max-w-[95vw] max-h-[85vh] flex flex-col">
+      <div className="relative bg-white rounded-lg shadow-2xl border border-stone-200 w-full max-w-[95vw] max-h-[85vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-stone-100 flex-shrink-0">
           <div>
-            <h2 className="font-display text-lg font-semibold text-stone-800">Weekly Summary — {company}</h2>
+            <h2 className="text-[17px] font-medium text-stone-900">Weekly Summary — {company}</h2>
             <p className="text-xs text-stone-400 font-sans mt-0.5">Period: {weekStart} to {weekEnd}</p>
           </div>
           <button onClick={onClose} className="text-stone-400 hover:text-stone-600 transition-colors">
@@ -289,8 +289,8 @@ function SummaryModal({
 
         {/* Table */}
         <div className="flex-1 overflow-auto">
-          <table className="w-full border-collapse text-sm">
-            <thead className="bg-stone-800 text-white sticky top-0 z-10">
+          <table className="at-grid w-full text-sm">
+            <thead className="sticky top-0 z-10">
               <tr>
                 <th className={cn(TH, 'text-white text-left')}>Job Position</th>
                 <th className={cn(TH, 'text-white text-center')}>Emp</th>
@@ -330,7 +330,7 @@ function SummaryModal({
                 </tr>
               ))}
               {/* Totals row */}
-              <tr className="bg-stone-100 font-semibold">
+              <tr className="at-total">
                 <td className={cn(TD, 'font-sans font-bold text-stone-900')}>TOTAL</td>
                 <td className={cn(TD, 'text-center text-stone-800')}>{totals.employee_count}</td>
                 <td className={cn(TD, 'text-right text-stone-700')}>{fp(totals.total_nightshift)}</td>
@@ -365,7 +365,7 @@ function SummaryModal({
           <button
             onClick={handleExportPDF}
             disabled={exporting}
-            className="flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold font-sans rounded-xl bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-50 transition-colors"
+            className="flex items-center gap-1.5 px-4 py-1.5 text-sm font-semibold font-sans rounded-xl bg-at-primary text-white hover:bg-at-primary-hover disabled:opacity-50 transition-colors"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" />
@@ -575,7 +575,7 @@ export function WeeklySummaryPage({ employees }: Props) {
   const colDefs = useMemo((): ColDef<SummaryGridRow>[] => [
     {
       field: 'name', headerName: 'Name',
-      minWidth: 150, flex: 2, editable: false,
+      pinned: 'left', width: 260, editable: false, tooltipField: 'name',
       cellStyle: { fontWeight: 500 },
     },
     ...([0, 1, 2, 3, 4, 5, 6] as const).map((i) => {
@@ -587,34 +587,35 @@ export function WeeklySummaryPage({ employees }: Props) {
       return {
         field: `d${i}` as keyof SummaryGridRow,
         headerName: header,
-        width: 105, editable: false,
+        width: 84, editable: false,
         valueFormatter: pesoFormatter,
-        cellStyle: { color: '#57534e', textAlign: 'right' },
+        cellStyle: { color: '#525965', textAlign: 'right' },
         headerClass: 'ag-right-aligned-header',
       } as ColDef<SummaryGridRow>
     }),
     {
       field: 'weeklyTotal', headerName: 'Total',
-      width: 110, editable: false,
+      width: 92, editable: false,
       valueFormatter: pesoFormatter,
-      cellStyle: { color: '#1c1917', fontWeight: 600, textAlign: 'right' },
+      cellStyle: { color: '#181d26', fontWeight: 600, textAlign: 'right' },
     },
     ...DEDUCTION_KEYS.map((key) => ({
       field: key as keyof SummaryGridRow,
       headerName: DEDUCTION_COL_LABELS[key],
-      width: 100, editable: false,
+      // just wide enough for the header label; amounts are shorter
+      width: Math.max(80, DEDUCTION_COL_LABELS[key].length * 7 + 18), editable: false,
       valueFormatter: pesoFormatter,
       cellStyle: { color: '#dc2626', textAlign: 'right' },
     } as ColDef<SummaryGridRow>)),
     {
       field: 'totalDeductions', headerName: 'Deductions',
-      width: 120, editable: false,
+      width: 96, editable: false,
       valueFormatter: pesoFormatter,
       cellStyle: { color: '#b91c1c', fontWeight: 600, textAlign: 'right' },
     },
     {
       field: 'netPay', headerName: 'Net Pay',
-      width: 110, editable: false,
+      width: 92, editable: false,
       valueFormatter: pesoFormatter,
       cellStyle: (params) => {
         const isNeg = (params.value ?? 0) < 0
@@ -936,9 +937,9 @@ export function WeeklySummaryPage({ employees }: Props) {
 
   return (
     <div className="h-[calc(100vh-3rem)] bg-canvas flex flex-col">
-      <div className="flex-shrink-0 bg-canvas border-b border-stone-200/60 shadow-sm">
+      <div className="flex-shrink-0 bg-canvas border-b border-stone-200">
         <div className="px-6 py-3 flex items-center gap-4 flex-wrap">
-          <h1 className="font-display text-xl font-semibold text-stone-800 tracking-tight">Weekly Summary</h1>
+          <h1 className="text-[21px] leading-7 font-medium text-stone-800">Weekly Summary</h1>
           <WednesdayPicker value={selectedWeek} options={WEDNESDAYS} onChange={setSelectedWeek} />
           {tagInfo.label && (
             <span className="text-stone-500 font-sans text-sm">· {tagInfo.label}</span>
@@ -1001,18 +1002,18 @@ export function WeeklySummaryPage({ employees }: Props) {
           </div>
         ) : (
           <AgGridReact<SummaryGridRow>
-            theme={themeQuartz}
+            theme={airtableGridTheme}
             columnDefs={colDefs}
             rowData={rowData}
             pinnedBottomRowData={pinnedBottomRowData}
-            rowHeight={42}
-            headerHeight={42}
+            rowHeight={GRID_ROW_HEIGHT}
+            headerHeight={GRID_HEADER_HEIGHT}
             isFullWidthRow={isFullWidthRow}
             fullWidthCellRenderer={fullWidthCellRenderer}
             suppressMovableColumns
             getRowStyle={(params) => {
               if (params.node.rowPinned === 'bottom') {
-                return { background: '#eff6ff', fontWeight: 600 }
+                return SUMMARY_ROW_STYLE
               }
             }}
           />

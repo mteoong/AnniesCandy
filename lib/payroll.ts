@@ -1,4 +1,4 @@
-import type { Employee, PayrollConfig, HolidayType, ConfigRow } from './types'
+import type { Employee, PayrollConfig, HolidayType, ConfigRow, PiecewiseType } from './types'
 import { HOLIDAY_MULTIPLIER } from './types'
 
 export function parseConfig(rows: ConfigRow[]): PayrollConfig {
@@ -6,12 +6,24 @@ export function parseConfig(rows: ConfigRow[]): PayrollConfig {
   return map as PayrollConfig
 }
 
-function nightshiftBonus(employee: Employee, cfg: PayrollConfig): number {
-  return employee.nightshift ? employee.daily_salary * cfg.NIGHTSHIFT_BONUS_RATE : 0
+function nightshiftBonus(employee: Employee, cfg: PayrollConfig, wage = employee.daily_salary): number {
+  return employee.nightshift ? wage * cfg.NIGHTSHIFT_BONUS_RATE : 0
 }
 
-function holidayBonus(employee: Employee, holiday: HolidayType): number {
-  return employee.daily_salary * HOLIDAY_MULTIPLIER[holiday]
+function holidayBonus(employee: Employee, holiday: HolidayType, wage = employee.daily_salary): number {
+  return wage * HOLIDAY_MULTIPLIER[holiday]
+}
+
+/** Candy and combo workers: night shift and holiday bonuses use the fixed BONUS_WAGE
+ *  (the sheet's Variables!B4), not the worker's own daily salary. */
+function pieceBonuses(employee: Employee, holiday: HolidayType, cfg: PayrollConfig): number {
+  const wage = cfg.BONUS_WAGE || employee.daily_salary
+  return nightshiftBonus(employee, cfg, wage) + holidayBonus(employee, holiday, wage)
+}
+
+function kingJrSpQuota(cpp: number, cfg: PayrollConfig): number {
+  const threshold = cfg.KING_JR_SP_QUOTA_THRESHOLD || 340
+  return cpp >= threshold ? (cfg.KING_JR_SP_QUOTA_HIGH || 367) : (cfg.KING_JR_SP_QUOTA_LOW || 351)
 }
 
 export function calcDailyPay(
@@ -32,7 +44,7 @@ export function calcComboPay(
 ): number {
   if (presentCount === 0) return 0
   const base = (boxes - presentCount * 10) / 2 + cfg.COMBO_CONSTANT
-  return base + nightshiftBonus(employee, cfg) + holidayBonus(employee, holiday)
+  return base + pieceBonuses(employee, holiday, cfg)
 }
 
 export function calcKingPay(
@@ -45,9 +57,7 @@ export function calcKingPay(
   if (presentCount === 0) return 0
   const cpp = totalCandy / presentCount
   const base = cpp < cfg.KING_THRESHOLD ? cpp * cfg.KING_RATE_LOW : cpp * cfg.KING_RATE_HIGH
-  const threshold = cfg.KING_JR_SP_QUOTA_THRESHOLD || 340
-  const quota = cpp >= threshold ? (cfg.KING_JR_SP_QUOTA_HIGH || 367) : (cfg.KING_JR_SP_QUOTA_LOW || 351)
-  return base + quota + nightshiftBonus(employee, cfg) + holidayBonus(employee, holiday)
+  return base + kingJrSpQuota(cpp, cfg) + pieceBonuses(employee, holiday, cfg)
 }
 
 export function calcSpPay(
@@ -65,9 +75,7 @@ export function calcSpPay(
       : cpp < cfg.SP_THRESHOLD_2
         ? cpp * cfg.SP_RATE_2
         : cpp * cfg.SP_RATE_3
-  const threshold = cfg.KING_JR_SP_QUOTA_THRESHOLD || 340
-  const quota = cpp >= threshold ? (cfg.KING_JR_SP_QUOTA_HIGH || 367) : (cfg.KING_JR_SP_QUOTA_LOW || 351)
-  return base + quota + nightshiftBonus(employee, cfg) + holidayBonus(employee, holiday)
+  return base + kingJrSpQuota(cpp, cfg) + pieceBonuses(employee, holiday, cfg)
 }
 
 export function calcCoinsPay(
@@ -82,7 +90,40 @@ export function calcCoinsPay(
   const base = cpp * cfg.COIN_RATE
   const threshold = cfg.COIN_QUOTA_THRESHOLD || 540
   const quota = cpp >= threshold ? (cfg.COIN_QUOTA_HIGH || 476) : (cfg.COIN_QUOTA_LOW || 460)
-  return base + quota + nightshiftBonus(employee, cfg) + holidayBonus(employee, holiday)
+  return base + quota + pieceBonuses(employee, holiday, cfg)
+}
+
+export function calcXlPay(
+  employee: Employee,
+  totalCandy: number,
+  presentCount: number,
+  holiday: HolidayType,
+  cfg: PayrollConfig,
+): number {
+  if (presentCount === 0) return 0
+  const cpp = totalCandy / presentCount
+  const base =
+    cpp < (cfg.XL_THRESHOLD_1 || 425)
+      ? cpp * (cfg.XL_RATE_1 || 0.69)
+      : cpp < (cfg.XL_THRESHOLD_2 || 475)
+        ? cpp * (cfg.XL_RATE_2 || 0.75)
+        : cpp * (cfg.XL_RATE_3 || 0.78)
+  return base + kingJrSpQuota(cpp, cfg) + pieceBonuses(employee, holiday, cfg)
+}
+
+/** Pay for one present candy worker, by group type (JR uses King's formula) */
+export function calcPiecewisePay(
+  type: PiecewiseType,
+  employee: Employee,
+  totalCandy: number,
+  presentCount: number,
+  holiday: HolidayType,
+  cfg: PayrollConfig,
+): number {
+  if (type === 'KING' || type === 'JR') return calcKingPay(employee, totalCandy, presentCount, holiday, cfg)
+  if (type === 'SP') return calcSpPay(employee, totalCandy, presentCount, holiday, cfg)
+  if (type === 'XL') return calcXlPay(employee, totalCandy, presentCount, holiday, cfg)
+  return calcCoinsPay(employee, totalCandy, presentCount, holiday, cfg)
 }
 
 export function candyPerPerson(totalCandy: number, presentCount: number): number {

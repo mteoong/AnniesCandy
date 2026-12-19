@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { useCompany } from '@/lib/company-context'
 
@@ -19,7 +20,6 @@ const DELIVERY_ITEMS = [
 ]
 
 const DATABASE_ITEMS = [
-  { label: 'Formulas', href: '/database' },
   { label: 'Employees', href: '/database/employees' },
 ]
 
@@ -33,6 +33,7 @@ export function Navbar() {
   const databaseRef = useRef<HTMLDivElement>(null)
   const profileRef = useRef<HTMLDivElement>(null)
   const { selectedCompany, setSelectedCompany, allCompanies } = useCompany()
+  const pathname = usePathname()
 
   useEffect(() => {
     if (!entryOpen && !deliveryOpen && !databaseOpen && !profileOpen) return
@@ -46,10 +47,13 @@ export function Navbar() {
     return () => window.removeEventListener('mousedown', close)
   }, [entryOpen, deliveryOpen, databaseOpen, profileOpen])
 
+  // The phone assistant is a full-screen app of its own
+  if (pathname?.startsWith('/assistant')) return null
+
   return (
-    <nav className="fixed top-0 left-0 right-0 z-50 h-12 bg-white border-b border-stone-200 flex items-center justify-between px-6">
+    <nav className="fixed top-0 left-0 right-0 z-50 h-12 bg-white shadow-nav flex items-center justify-between px-6">
       {/* Brand */}
-      <Link href="/" className="font-display text-lg font-semibold text-stone-800 tracking-tight hover:text-stone-600 transition-colors">
+      <Link href="/" className="text-[17px] font-medium text-stone-800 hover:text-stone-600 transition-colors">
         Annie&apos;s Candy
       </Link>
 
@@ -60,10 +64,10 @@ export function Navbar() {
           <button
             onClick={() => setDeliveryOpen((v) => !v)}
             className={cn(
-              'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium font-sans transition-colors',
+              'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium font-sans transition-colors',
               deliveryOpen
-                ? 'bg-stone-100 text-stone-800'
-                : 'text-stone-500 hover:text-stone-800 hover:bg-stone-50',
+                ? 'bg-stone-100 text-stone-900'
+                : 'text-stone-700 hover:text-stone-900 hover:bg-stone-50',
             )}
           >
             Delivery
@@ -75,13 +79,13 @@ export function Navbar() {
             </svg>
           </button>
           {deliveryOpen && (
-            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl py-1.5 min-w-44 font-sans text-sm">
+            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-lg shadow-card p-1 min-w-44 font-sans text-sm">
               {DELIVERY_ITEMS.map((item) => (
                 <Link
                   key={item.label}
                   href={item.href}
                   onClick={() => setDeliveryOpen(false)}
-                  className="block px-3.5 py-2 text-stone-600 hover:text-stone-900 hover:bg-stone-50 transition-colors"
+                  className="block px-2.5 py-1.5 rounded text-stone-700 hover:text-stone-900 hover:bg-stone-50 transition-colors"
                 >
                   {item.label}
                 </Link>
@@ -90,18 +94,18 @@ export function Navbar() {
           )}
         </div>
 
-        {/* Entry dropdown */}
+        {/* Salary dropdown */}
         <div className="relative" ref={entryRef}>
           <button
             onClick={() => setEntryOpen((v) => !v)}
             className={cn(
-              'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium font-sans transition-colors',
+              'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium font-sans transition-colors',
               entryOpen
-                ? 'bg-stone-100 text-stone-800'
-                : 'text-stone-500 hover:text-stone-800 hover:bg-stone-50',
+                ? 'bg-stone-100 text-stone-900'
+                : 'text-stone-700 hover:text-stone-900 hover:bg-stone-50',
             )}
           >
-            Entry
+            Salary
             <svg
               width="12"
               height="12"
@@ -116,13 +120,13 @@ export function Navbar() {
           </button>
 
           {entryOpen && (
-            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl py-1.5 min-w-44 font-sans text-sm">
+            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-lg shadow-card p-1 min-w-44 font-sans text-sm">
               {ENTRY_ITEMS.map((item) => (
                 <Link
                   key={item.label}
                   href={item.href}
                   onClick={() => setEntryOpen(false)}
-                  className="block px-3.5 py-2 text-stone-600 hover:text-stone-900 hover:bg-stone-50 transition-colors"
+                  className="block px-2.5 py-1.5 rounded text-stone-700 hover:text-stone-900 hover:bg-stone-50 transition-colors"
                 >
                   {item.label}
                 </Link>
@@ -136,10 +140,10 @@ export function Navbar() {
           <button
             onClick={() => setDatabaseOpen((v) => !v)}
             className={cn(
-              'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium font-sans transition-colors',
+              'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium font-sans transition-colors',
               databaseOpen
-                ? 'bg-stone-100 text-stone-800'
-                : 'text-stone-500 hover:text-stone-800 hover:bg-stone-50',
+                ? 'bg-stone-100 text-stone-900'
+                : 'text-stone-700 hover:text-stone-900 hover:bg-stone-50',
             )}
           >
             Database
@@ -151,13 +155,13 @@ export function Navbar() {
             </svg>
           </button>
           {databaseOpen && (
-            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl py-1.5 min-w-44 font-sans text-sm">
+            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-lg shadow-card p-1 min-w-44 font-sans text-sm">
               {DATABASE_ITEMS.map((item) => (
                 <Link
                   key={item.label}
                   href={item.href}
                   onClick={() => setDatabaseOpen(false)}
-                  className="block px-3.5 py-2 text-stone-600 hover:text-stone-900 hover:bg-stone-50 transition-colors"
+                  className="block px-2.5 py-1.5 rounded text-stone-700 hover:text-stone-900 hover:bg-stone-50 transition-colors"
                 >
                   {item.label}
                 </Link>
@@ -184,10 +188,10 @@ export function Navbar() {
           </button>
 
           {profileOpen && (
-            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-xl shadow-xl py-1.5 min-w-52 font-sans text-sm z-50">
+            <div className="absolute right-0 top-full mt-1.5 bg-white border border-stone-200 rounded-lg shadow-card p-1 min-w-52 font-sans text-sm z-50">
               {/* Company selection */}
               <div className="px-3.5 pt-1 pb-1.5">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-400 mb-1">Company</p>
+                <p className="text-xs font-medium text-stone-500 mb-1">Company</p>
                 {allCompanies.map((c) => (
                   <button
                     key={c}

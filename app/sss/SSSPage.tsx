@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import {
-  ModuleRegistry, AllCommunityModule, themeQuartz,
-  type ColDef, type IsFullWidthRowParams,
+  ModuleRegistry, AllCommunityModule, type ColDef, type IsFullWidthRowParams,
 } from 'ag-grid-community'
+import { airtableGridTheme, SUMMARY_ROW_STYLE, GRID_ROW_HEIGHT, GRID_HEADER_HEIGHT } from '@/lib/grid-theme'
 
 import { supabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
@@ -459,9 +459,9 @@ export function SSSPage() {
 
   return (
     <div className="h-[calc(100vh-3rem)] bg-canvas flex flex-col">
-      <div className="flex-shrink-0 bg-canvas border-b border-stone-200/60 shadow-sm">
+      <div className="flex-shrink-0 bg-canvas border-b border-stone-200">
         <div className="px-6 pt-3 pb-1 flex items-center gap-3">
-          <h1 className="font-display text-xl font-semibold text-stone-800 tracking-tight">SSS</h1>
+          <h1 className="text-[21px] leading-7 font-medium text-stone-800">SSS</h1>
           <MonthPicker value={selectedYM} options={MONTHS} onChange={setSelectedYM} />
           <div className="ml-auto flex items-center gap-2">
             <button
@@ -515,17 +515,17 @@ export function SSSPage() {
           </div>
         ) : (
           <AgGridReact<GridRow>
-            theme={themeQuartz}
+            theme={airtableGridTheme}
             columnDefs={colDefs}
             rowData={rowData}
             pinnedBottomRowData={pinnedBottomRowData}
-            rowHeight={42}
-            headerHeight={42}
+            rowHeight={GRID_ROW_HEIGHT}
+            headerHeight={GRID_HEADER_HEIGHT}
             isFullWidthRow={isFullWidthRow}
             fullWidthCellRenderer={fullWidthCellRenderer}
             suppressMovableColumns
             getRowStyle={(params) => {
-              if (params.node.rowPinned === 'bottom') return { background: '#eff6ff', fontWeight: 600 }
+              if (params.node.rowPinned === 'bottom') return SUMMARY_ROW_STYLE
             }}
           />
         )}

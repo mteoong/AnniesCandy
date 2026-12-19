@@ -31,11 +31,11 @@ const FORMULAS: FormulaConfig[] = [
     id: 'daily',
     title: 'Daily Pay',
     appliesTo: 'Office · Production',
-    dotColor: 'bg-indigo-500',
-    textColor: 'text-indigo-700',
-    borderColor: 'border-indigo-200',
-    badgeColor: 'bg-indigo-100 text-indigo-700',
-    headerBg: 'bg-indigo-50',
+    dotColor: 'bg-at-cobalt-500',
+    textColor: 'text-at-cobalt-700',
+    borderColor: 'border-at-cobalt-200',
+    badgeColor: 'bg-at-cobalt-100 text-at-cobalt-700',
+    headerBg: 'bg-at-cobalt-50',
     summary: 'Fixed daily wage plus nightshift and holiday bonuses',
     steps: [
       {
@@ -70,11 +70,11 @@ const FORMULAS: FormulaConfig[] = [
     id: 'king',
     title: 'King / JR Pay',
     appliesTo: 'KING · JR',
-    dotColor: 'bg-red-500',
-    textColor: 'text-red-600',
-    borderColor: 'border-red-200',
-    badgeColor: 'bg-red-100 text-red-700',
-    headerBg: 'bg-red-50',
+    dotColor: 'bg-at-red-500',
+    textColor: 'text-at-red-700',
+    borderColor: 'border-at-red-200',
+    badgeColor: 'bg-at-red-100 text-at-red-700',
+    headerBg: 'bg-at-red-50',
     summary: '2-tier rate on candy per person, plus quota bonus',
     steps: [
       {
@@ -97,16 +97,17 @@ const FORMULAS: FormulaConfig[] = [
         math: 'quota = KING_JR_SP_QUOTA_HIGH  if cpp ≥ KING_JR_SP_QUOTA_THRESHOLD\nquota = KING_JR_SP_QUOTA_LOW   if cpp < KING_JR_SP_QUOTA_THRESHOLD',
       },
       {
-        title: 'Add nightshift and holiday bonuses',
-        math: 'nightshift_bonus = daily_salary × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = daily_salary × holiday_rate',
+        title: 'Add nightshift and holiday bonuses (based on the fixed BONUS_WAGE, not the worker\'s own salary)',
+        math: 'nightshift_bonus = BONUS_WAGE × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = BONUS_WAGE × holiday_rate',
       },
     ],
     finalFormula: 'daily_pay = base + quota + nightshift_bonus + holiday_bonus',
     configKeys: [
-      'KING_THRESHOLD', 'KING_RATE_LOW', 'KING_RATE_HIGH', 'NIGHTSHIFT_BONUS_RATE',
+      'KING_THRESHOLD', 'KING_RATE_LOW', 'KING_RATE_HIGH', 'NIGHTSHIFT_BONUS_RATE', 'BONUS_WAGE',
       'KING_JR_SP_QUOTA_THRESHOLD', 'KING_JR_SP_QUOTA_HIGH', 'KING_JR_SP_QUOTA_LOW',
     ],
     configMeta: {
+      BONUS_WAGE: 'wage the night shift and holiday bonuses are based on',
       KING_JR_SP_QUOTA_THRESHOLD: 'cpp must reach this to earn the high quota',
       KING_JR_SP_QUOTA_HIGH: 'quota bonus added when cpp ≥ threshold',
       KING_JR_SP_QUOTA_LOW: 'quota bonus added when cpp < threshold',
@@ -116,11 +117,11 @@ const FORMULAS: FormulaConfig[] = [
     id: 'sp',
     title: 'SP Pay',
     appliesTo: 'SP',
-    dotColor: 'bg-emerald-600',
-    textColor: 'text-emerald-700',
-    borderColor: 'border-emerald-200',
-    badgeColor: 'bg-emerald-100 text-emerald-700',
-    headerBg: 'bg-emerald-50',
+    dotColor: 'bg-at-green-500',
+    textColor: 'text-at-green-700',
+    borderColor: 'border-at-green-200',
+    badgeColor: 'bg-at-green-100 text-at-green-700',
+    headerBg: 'bg-at-green-50',
     summary: '3-tier rate on candy per person, plus quota bonus',
     steps: [
       {
@@ -144,30 +145,73 @@ const FORMULAS: FormulaConfig[] = [
         math: 'quota = KING_JR_SP_QUOTA_HIGH  if cpp ≥ KING_JR_SP_QUOTA_THRESHOLD\nquota = KING_JR_SP_QUOTA_LOW   if cpp < KING_JR_SP_QUOTA_THRESHOLD',
       },
       {
-        title: 'Add nightshift and holiday bonuses',
-        math: 'nightshift_bonus = daily_salary × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = daily_salary × holiday_rate',
+        title: 'Add nightshift and holiday bonuses (based on the fixed BONUS_WAGE, not the worker\'s own salary)',
+        math: 'nightshift_bonus = BONUS_WAGE × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = BONUS_WAGE × holiday_rate',
       },
     ],
     finalFormula: 'daily_pay = base + quota + nightshift_bonus + holiday_bonus',
     configKeys: [
-      'SP_THRESHOLD_1', 'SP_THRESHOLD_2', 'SP_RATE_1', 'SP_RATE_2', 'SP_RATE_3', 'NIGHTSHIFT_BONUS_RATE',
+      'SP_THRESHOLD_1', 'SP_THRESHOLD_2', 'SP_RATE_1', 'SP_RATE_2', 'SP_RATE_3', 'NIGHTSHIFT_BONUS_RATE', 'BONUS_WAGE',
       'KING_JR_SP_QUOTA_THRESHOLD', 'KING_JR_SP_QUOTA_HIGH', 'KING_JR_SP_QUOTA_LOW',
     ],
     configMeta: {
+      BONUS_WAGE: 'wage the night shift and holiday bonuses are based on',
       KING_JR_SP_QUOTA_THRESHOLD: 'cpp must reach this to earn the high quota',
       KING_JR_SP_QUOTA_HIGH: 'quota bonus added when cpp ≥ threshold',
       KING_JR_SP_QUOTA_LOW: 'quota bonus added when cpp < threshold',
     },
   },
   {
+    id: 'xl',
+    title: 'XL Pay',
+    appliesTo: 'XL',
+    dotColor: 'bg-at-teal-600',
+    textColor: 'text-at-teal-700',
+    borderColor: 'border-at-teal-200',
+    badgeColor: 'bg-at-teal-100 text-at-teal-700',
+    headerBg: 'bg-at-teal-50',
+    summary: '3-tier rate on candy per person, plus the King/JR/SP quota bonus',
+    steps: [
+      {
+        title: 'Calculate candy per person (cpp)',
+        math: 'cpp = total_candy ÷ people_present',
+      },
+      {
+        title: 'Apply rate based on which tier cpp falls in',
+        math: 'base = cpp × rate',
+        table: {
+          headers: ['Condition', 'Rate Used'],
+          rows: [
+            ['cpp < XL_THRESHOLD_1', 'XL_RATE_1'],
+            ['XL_THRESHOLD_1 ≤ cpp < XL_THRESHOLD_2', 'XL_RATE_2'],
+            ['cpp ≥ XL_THRESHOLD_2', 'XL_RATE_3'],
+          ],
+        },
+      },
+      {
+        title: 'Add quota bonus — same thresholds as King/JR/SP',
+        math: 'quota = KING_JR_SP_QUOTA_HIGH  if cpp ≥ KING_JR_SP_QUOTA_THRESHOLD\nquota = KING_JR_SP_QUOTA_LOW   if cpp < KING_JR_SP_QUOTA_THRESHOLD',
+      },
+      {
+        title: 'Add nightshift and holiday bonuses (based on the fixed BONUS_WAGE, not the worker\'s own salary)',
+        math: 'nightshift_bonus = BONUS_WAGE × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = BONUS_WAGE × holiday_rate',
+      },
+    ],
+    finalFormula: 'daily_pay = base + quota + nightshift_bonus + holiday_bonus',
+    configKeys: ['XL_THRESHOLD_1', 'XL_THRESHOLD_2', 'XL_RATE_1', 'XL_RATE_2', 'XL_RATE_3', 'NIGHTSHIFT_BONUS_RATE', 'BONUS_WAGE'],
+    configMeta: {
+      BONUS_WAGE: 'wage the night shift and holiday bonuses are based on',
+    },
+  },
+  {
     id: 'coins',
     title: 'Coins Pay',
     appliesTo: 'COINS',
-    dotColor: 'bg-amber-500',
-    textColor: 'text-amber-700',
-    borderColor: 'border-amber-200',
-    badgeColor: 'bg-amber-100 text-amber-700',
-    headerBg: 'bg-amber-50',
+    dotColor: 'bg-at-yellow-500',
+    textColor: 'text-at-yellow-700',
+    borderColor: 'border-at-yellow-200',
+    badgeColor: 'bg-at-yellow-100 text-at-yellow-700',
+    headerBg: 'bg-at-yellow-50',
     summary: 'Flat rate on candy per person, plus separate quota bonus',
     steps: [
       {
@@ -183,13 +227,14 @@ const FORMULAS: FormulaConfig[] = [
         math: 'quota = COIN_QUOTA_HIGH  if cpp ≥ COIN_QUOTA_THRESHOLD\nquota = COIN_QUOTA_LOW   if cpp < COIN_QUOTA_THRESHOLD',
       },
       {
-        title: 'Add nightshift and holiday bonuses',
-        math: 'nightshift_bonus = daily_salary × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = daily_salary × holiday_rate',
+        title: 'Add nightshift and holiday bonuses (based on the fixed BONUS_WAGE, not the worker\'s own salary)',
+        math: 'nightshift_bonus = BONUS_WAGE × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = BONUS_WAGE × holiday_rate',
       },
     ],
     finalFormula: 'daily_pay = base + quota + nightshift_bonus + holiday_bonus',
-    configKeys: ['COIN_RATE', 'NIGHTSHIFT_BONUS_RATE', 'COIN_QUOTA_THRESHOLD', 'COIN_QUOTA_HIGH', 'COIN_QUOTA_LOW'],
+    configKeys: ['COIN_RATE', 'NIGHTSHIFT_BONUS_RATE', 'BONUS_WAGE', 'COIN_QUOTA_THRESHOLD', 'COIN_QUOTA_HIGH', 'COIN_QUOTA_LOW'],
     configMeta: {
+      BONUS_WAGE: 'wage the night shift and holiday bonuses are based on',
       COIN_QUOTA_THRESHOLD: 'cpp must reach this to earn the high quota',
       COIN_QUOTA_HIGH: 'quota bonus added when cpp ≥ threshold',
       COIN_QUOTA_LOW: 'quota bonus added when cpp < threshold',
@@ -199,11 +244,11 @@ const FORMULAS: FormulaConfig[] = [
     id: 'combo',
     title: 'Combo Pay',
     appliesTo: 'COMBO',
-    dotColor: 'bg-violet-600',
-    textColor: 'text-violet-700',
-    borderColor: 'border-violet-200',
-    badgeColor: 'bg-violet-100 text-violet-700',
-    headerBg: 'bg-violet-50',
+    dotColor: 'bg-at-pink-500',
+    textColor: 'text-at-pink-700',
+    borderColor: 'border-at-pink-200',
+    badgeColor: 'bg-at-pink-100 text-at-pink-700',
+    headerBg: 'bg-at-pink-50',
     summary: 'Excess-boxes formula: total minus per-person allowance, divided by 2, plus constant',
     steps: [
       {
@@ -216,12 +261,15 @@ const FORMULAS: FormulaConfig[] = [
         note: 'Each person "accounts for" 10 boxes. Boxes beyond that are split in half, then COMBO_CONSTANT is added.',
       },
       {
-        title: 'Add nightshift and holiday bonuses',
-        math: 'nightshift_bonus = daily_salary × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = daily_salary × holiday_rate',
+        title: 'Add nightshift and holiday bonuses (based on the fixed BONUS_WAGE, not the worker\'s own salary)',
+        math: 'nightshift_bonus = BONUS_WAGE × NIGHTSHIFT_BONUS_RATE\nholiday_bonus   = BONUS_WAGE × holiday_rate',
       },
     ],
     finalFormula: 'daily_pay = base + nightshift_bonus + holiday_bonus',
-    configKeys: ['COMBO_CONSTANT', 'NIGHTSHIFT_BONUS_RATE'],
+    configKeys: ['COMBO_CONSTANT', 'NIGHTSHIFT_BONUS_RATE', 'BONUS_WAGE'],
+    configMeta: {
+      BONUS_WAGE: 'wage the night shift and holiday bonuses are based on',
+    },
   },
 ]
 
@@ -279,7 +327,7 @@ function FormulaCard({
   onSave: (key: string, value: string) => void
 }) {
   return (
-    <div className={cn('bg-white rounded-2xl border shadow-sm overflow-hidden', formula.borderColor)}>
+    <div className={cn('bg-white rounded-lg border overflow-hidden', formula.borderColor)}>
       {/* Header */}
       <button
         onClick={onToggle}
@@ -291,7 +339,7 @@ function FormulaCard({
         <div className={cn('w-2 h-2 rounded-full flex-shrink-0', formula.dotColor)} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2.5">
-            <span className="font-display font-semibold text-stone-800 text-base tracking-tight">
+            <span className="text-[15px] font-medium text-stone-800">
               {formula.title}
             </span>
             <span className={cn('text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md', formula.badgeColor)}>
@@ -327,11 +375,12 @@ function FormulaCard({
                     {step.math}
                   </pre>
                   {step.table && (
-                    <table className="w-full text-xs border-collapse mt-1">
+                    <div className="at-grid-frame overflow-hidden mt-1">
+                    <table className="at-grid w-full text-xs">
                       <thead>
                         <tr>
                           {step.table.headers.map((h) => (
-                            <th key={h} className="text-left font-semibold text-stone-400 px-3 py-1.5 bg-stone-50 border border-stone-100 first:rounded-tl-lg last:rounded-tr-lg">
+                            <th key={h} className="text-left font-semibold text-stone-400 px-3 py-1.5">
                               {h}
                             </th>
                           ))}
@@ -342,7 +391,7 @@ function FormulaCard({
                           <tr key={ri} className="border-b border-stone-100 last:border-0">
                             {row.map((cell, ci) => (
                               <td key={ci} className={cn(
-                                'px-3 py-1.5 border border-stone-100 font-mono',
+                                'px-3 py-1.5 font-mono',
                                 ci === 0 ? 'text-stone-500' : `font-semibold ${formula.textColor}`,
                               )}>
                                 {cell}
@@ -352,6 +401,7 @@ function FormulaCard({
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   )}
                   {step.note && (
                     <p className="text-[11px] text-stone-400 italic font-sans">{step.note}</p>
@@ -363,7 +413,7 @@ function FormulaCard({
 
           {/* Final formula */}
           <div className={cn('mx-5 mb-5 px-4 py-3 rounded-xl border', formula.borderColor, formula.headerBg)}>
-            <p className="text-[10px] font-sans font-semibold text-stone-400 uppercase tracking-wider mb-1">Result</p>
+            <p className="text-xs font-medium text-stone-500 mb-1">Result</p>
             <pre className={cn('text-sm font-mono font-semibold', formula.textColor)}>
               {formula.finalFormula}
             </pre>
@@ -371,7 +421,7 @@ function FormulaCard({
 
           {/* Variables */}
           <div className="border-t border-stone-100 px-5 py-4">
-            <p className="text-[10px] font-sans font-semibold text-stone-400 uppercase tracking-wider mb-3">
+            <p className="text-xs font-medium text-stone-500 mb-3">
               Variables
             </p>
             <div>
@@ -420,8 +470,8 @@ export function FormulasPage({ initialRows }: Props) {
 
   return (
     <div className="min-h-screen bg-canvas">
-      <div className="sticky top-12 z-30 bg-canvas border-b border-stone-200/60 shadow-sm px-6 py-3 flex items-center gap-4">
-        <h1 className="font-display text-xl font-semibold text-stone-800 tracking-tight">Formulas</h1>
+      <div className="sticky top-12 z-30 bg-canvas border-b border-stone-200 px-6 py-3 flex items-center gap-4">
+        <h1 className="text-[21px] leading-7 font-medium text-stone-800">Formulas</h1>
         {saving && <span className="text-stone-400 text-xs font-mono ml-auto">saving…</span>}
       </div>
       <div className="max-w-2xl mx-auto px-6 py-8 space-y-3">

@@ -160,7 +160,7 @@ export function TruckSummary({
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm summary-truck-table [&_td]:align-middle [&_th]:align-middle">
+              <table className="at-grid w-full text-sm summary-truck-table [&_td]:align-middle [&_th]:align-middle">
                 <thead>
                   <tr className="bg-stone-50 sticky top-0 border-b border-stone-200">
                     <th className="text-left px-4 py-2 font-medium text-stone-500 whitespace-nowrap">Client</th>
@@ -174,7 +174,7 @@ export function TruckSummary({
                 <tbody>
                   {hasEmpako && (
                     <tr className="bg-stone-50 border-b border-stone-200">
-                      <td colSpan={1 + visibleProducts.length} className="px-4 py-1 text-[11px] font-semibold uppercase tracking-wider text-stone-400 font-sans text-center">
+                      <td colSpan={1 + visibleProducts.length} className="px-4 py-1 text-xs font-medium text-stone-500 font-sans text-center">
                         20×1
                       </td>
                     </tr>
@@ -211,7 +211,7 @@ export function TruckSummary({
                       </tr>
                     )
                   })}
-                  <tr className={cn('bg-stone-100 border-b border-stone-200', !hasEmpako && 'border-b-0')}>
+                  <tr className={cn('at-total bg-stone-100 border-b border-stone-200', !hasEmpako && 'border-b-0')}>
                     <td className="px-4 py-2 font-semibold text-stone-700">{hasEmpako ? 'Total (20×1)' : 'Total'}</td>
                     {visibleProducts.map(p => (
                       <td key={p.id} className="px-3 py-2 text-right font-semibold text-stone-800">
@@ -222,7 +222,7 @@ export function TruckSummary({
                   {hasEmpako && (
                     <>
                       <tr className="bg-stone-50 border-b border-stone-200">
-                        <td colSpan={1 + visibleProducts.length} className="px-4 py-1 text-[11px] font-semibold uppercase tracking-wider text-stone-400 font-sans text-center">
+                        <td colSpan={1 + visibleProducts.length} className="px-4 py-1 text-xs font-medium text-stone-500 font-sans text-center">
                           40×1
                         </td>
                       </tr>
@@ -244,7 +244,7 @@ export function TruckSummary({
                           </tr>
                         )
                       })}
-                      <tr className="bg-stone-100">
+                      <tr className="at-total bg-stone-100">
                         <td className="px-4 py-2 font-semibold text-stone-700">Total (40×1)</td>
                         {visibleProducts.map(p => (
                           <td key={p.id} className="px-3 py-2 text-right font-semibold text-stone-800">
@@ -260,7 +260,7 @@ export function TruckSummary({
 
             {(note || empakaStops.length > 0) && (
               <div className="border-t border-stone-100 bg-stone-50/40 px-4 py-3">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500 font-sans mb-2">
+                <p className="text-xs font-medium text-stone-500 font-sans mb-2">
                   Notes
                 </p>
                 <p className="text-xs font-sans text-stone-700 whitespace-pre-wrap">
@@ -621,9 +621,9 @@ export function SummaryPage({
 
   return (
     <div className="min-h-screen bg-canvas">
-      <div className="sticky top-12 z-30 bg-canvas border-b border-stone-200/60 shadow-sm px-5 py-3 flex items-center justify-between">
+      <div className="sticky top-12 z-30 bg-canvas border-b border-stone-200 px-5 py-3 flex items-center justify-between">
         <div>
-          <h1 className="font-display text-lg font-semibold text-stone-800 tracking-tight">Delivery Summary</h1>
+          <h1 className="text-[17px] font-medium text-stone-800">Delivery Summary</h1>
           <p className="text-xs font-sans text-stone-400 mt-0.5">{dateLabel}</p>
         </div>
         <div className="flex items-center gap-3">
