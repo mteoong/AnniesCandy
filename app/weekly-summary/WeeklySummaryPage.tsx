@@ -10,7 +10,7 @@ import { supabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 import { formatPeso, getWeekEnd, getWeekDates, listWednesdays } from '@/lib/payroll'
 import { WednesdayPicker } from '@/components/WednesdayPicker'
-import { classifyJob, getJobColorConfig, getCandyType, CANDY_TYPES, nameTableFormat } from '@/lib/types'
+import { classifyJob, getJobColorConfig, getCandyType, CANDY_TYPES, nameTableFormat, type CandyType } from '@/lib/types'
 import type { Employee, WeeklyRecord } from '@/lib/types'
 import { useCompany } from '@/lib/company-context'
 import { getWeekTagInfo } from '@/lib/sssPeriods'
@@ -28,12 +28,24 @@ const DEDUCTION_COL_LABELS: Record<string, string> = {
 }
 const CANDY_TYPE_ORDER = Object.fromEntries(CANDY_TYPES.map((t, i) => [t, i]))
 
-type Category = 'piecewise' | 'office' | 'production'
+// Same tabs as the Daily page: each piece-rate type gets its own
+type Category = 'office' | 'production' | CandyType
 const CATEGORIES: { id: Category; label: string }[] = [
   { id: 'office', label: 'Office' },
   { id: 'production', label: 'Production' },
-  { id: 'piecewise', label: 'Piecewise' },
+  { id: 'COMBO', label: 'Combo' },
+  { id: 'KING', label: 'King' },
+  { id: 'JR', label: 'JR' },
+  { id: 'SP', label: 'SP' },
+  { id: 'XL', label: 'XL' },
+  { id: 'COINS', label: 'Coins' },
 ]
+
+function categoryOf(job: string): Category {
+  const kind = classifyJob(job)
+  if (kind === 'piecewise') return getCandyType(job) ?? 'production'
+  return kind
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -80,14 +92,8 @@ type SummaryGridRow = {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-function sortEmployees(employees: Employee[], category: Category): Employee[] {
+function sortEmployees(employees: Employee[]): Employee[] {
   return [...employees].sort((a, b) => {
-    if (category === 'piecewise') {
-      const aType = CANDY_TYPES.find((t) => a.job.startsWith(t + ' #') || a.job.startsWith(t)) ?? ''
-      const bType = CANDY_TYPES.find((t) => b.job.startsWith(t + ' #') || b.job.startsWith(t)) ?? ''
-      const orderDiff = (CANDY_TYPE_ORDER[aType] ?? 99) - (CANDY_TYPE_ORDER[bType] ?? 99)
-      if (orderDiff !== 0) return orderDiff
-    }
     const jobCmp = a.job.localeCompare(b.job, undefined, { numeric: true })
     if (jobCmp !== 0) return jobCmp
     return a.last_name.localeCompare(b.last_name)
@@ -384,7 +390,7 @@ type Props = { employees: Employee[] }
 
 export function WeeklySummaryPage({ employees }: Props) {
   const [selectedWeek, setSelectedWeek] = useState(WEDNESDAYS[0])
-  const [selectedCategory, setSelectedCategory] = useState<Category>('office')
+  const [pickedCategory, setSelectedCategory] = useState<Category>('office')
   const [dailyRecords, setDailyRecords] = useState<DailyRecord[]>([])
   const [weeklyRecords, setWeeklyRecords] = useState<WeeklyRecord[]>([])
   const [loading, setLoading] = useState(false)
@@ -409,8 +415,16 @@ export function WeeklySummaryPage({ employees }: Props) {
     [employees, selectedCompany],
   )
 
+  // Office and Production always show; a piece-rate tab only when this company has those workers
+  const visibleCategories = useMemo(() => {
+    const present = new Set(companyEmployees.map((e) => categoryOf(e.job)))
+    return CATEGORIES.filter((c) => c.id === 'office' || c.id === 'production' || present.has(c.id))
+  }, [companyEmployees])
+  // Fall back to Office when the picked tab doesn't exist for this company
+  const selectedCategory: Category = visibleCategories.some((c) => c.id === pickedCategory) ? pickedCategory : 'office'
+
   const categoryEmployees = useMemo(
-    () => sortEmployees(companyEmployees.filter((e) => classifyJob(e.job) === selectedCategory), selectedCategory),
+    () => sortEmployees(companyEmployees.filter((e) => categoryOf(e.job) === selectedCategory)),
     [companyEmployees, selectedCategory],
   )
 
@@ -674,10 +688,7 @@ export function WeeklySummaryPage({ employees }: Props) {
     }
 
     function getJobGroupsForCategory(category: Category): Map<string, SummaryRow[]> {
-      const sorted = sortEmployees(
-        companyEmployees.filter((e) => classifyJob(e.job) === category),
-        category,
-      )
+      const sorted = sortEmployees(companyEmployees.filter((e) => categoryOf(e.job) === category))
       const groups = new Map<string, SummaryRow[]>()
       for (const e of sorted) {
         if (!groups.has(e.job)) groups.set(e.job, [])
@@ -694,11 +705,7 @@ export function WeeklySummaryPage({ employees }: Props) {
     columnStyles[17] = { cellWidth: 15, halign: 'right' }
     columnStyles[18] = { cellWidth: 15, halign: 'right' }
 
-    const sections: { label: string; category: Category }[] = [
-      { label: 'Office', category: 'office' },
-      { label: 'Production', category: 'production' },
-      { label: 'Piecewise', category: 'piecewise' },
-    ]
+    const sections = CATEGORIES.map((c) => ({ label: c.label, category: c.id }))
 
     let firstPage = true
     for (const { label, category } of sections) {
@@ -747,12 +754,10 @@ export function WeeklySummaryPage({ employees }: Props) {
         ? parseFloat((configRows as { key: string; value: string }[]).find((r) => r.key === 'NIGHTSHIFT_BONUS_RATE')?.value ?? '0.25')
         : 0.25
 
-      // Build ordered list: office → production → piecewise, each sorted by job then last name
+      // Build ordered list in tab order (office → production → each piece-rate type), sorted by job then last name
       const orderedEmployees: Employee[] = []
-      for (const cat of ['office', 'production', 'piecewise'] as Category[]) {
-        orderedEmployees.push(
-          ...sortEmployees(companyEmployees.filter((e) => classifyJob(e.job) === cat), cat),
-        )
+      for (const { id } of CATEGORIES) {
+        orderedEmployees.push(...sortEmployees(companyEmployees.filter((e) => categoryOf(e.job) === id)))
       }
 
       type SlipData = {
@@ -976,7 +981,7 @@ export function WeeklySummaryPage({ employees }: Props) {
           </div>
         </div>
         <div className="flex border-t border-stone-100">
-          {CATEGORIES.map((cat) => (
+          {visibleCategories.map((cat) => (
             <button
               key={cat.id}
               onClick={() => setSelectedCategory(cat.id)}
@@ -998,7 +1003,7 @@ export function WeeklySummaryPage({ employees }: Props) {
           <div className="flex items-center justify-center h-full text-stone-400 font-sans text-sm">Loading…</div>
         ) : categoryRows.length === 0 ? (
           <div className="flex items-center justify-center h-full text-stone-400 font-sans text-sm">
-            No {selectedCategory} employees for this company.
+            No {CATEGORIES.find((c) => c.id === selectedCategory)?.label} employees for this company.
           </div>
         ) : (
           <AgGridReact<SummaryGridRow>
