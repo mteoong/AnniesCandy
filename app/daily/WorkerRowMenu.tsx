@@ -47,7 +47,7 @@ export function WorkerRowMenu({
   const [view, setView] = useState<'main' | 'move'>('main')
   const [newRole, setNewRole] = useState('')
   const [roleError, setRoleError] = useState<string | null>(null)
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const [pos, setPos] = useState<{ top: number; left: number; hidden: boolean } | null>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -55,16 +55,24 @@ export function WorkerRowMenu({
 
   const close = () => { setOpen(false); setView('main'); setNewRole(''); setRoleError(null) }
 
-  // Place the menu under the button, flipping up / left when it would leave the window
-  useLayoutEffect(() => {
-    if (!open || !btnRef.current) return
+  // Place the menu under the button, flipping up / left when it would leave the window.
+  // Runs again on scroll and resize, so the menu stays attached to its row.
+  const place = () => {
+    if (!btnRef.current) return
     const b = btnRef.current.getBoundingClientRect()
     const m = menuRef.current?.getBoundingClientRect()
     const w = m?.width ?? 240, h = m?.height ?? 200
     let top = b.bottom + 4
-    if (top + h > window.innerHeight - 8) top = Math.max(8, b.top - h - 4)
+    if (top + h > window.innerHeight - 8 && b.top - h - 4 >= 8) top = b.top - h - 4
     const left = Math.max(8, Math.min(b.right - w, window.innerWidth - w - 8))
-    setPos({ top, left })
+    // Hide (but keep open) while the row is scrolled out of sight or under a sticky header
+    const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
+    const hidden = !hit || !btnRef.current.contains(hit)
+    setPos({ top, left, hidden })
+  }
+
+  useLayoutEffect(() => {
+    if (open) place()
   }, [open, view])
 
   useEffect(() => {
@@ -74,14 +82,18 @@ export function WorkerRowMenu({
       if (!menuRef.current?.contains(t) && !btnRef.current?.contains(t)) close()
     }
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
-    const onScroll = (e: Event) => { if (!menuRef.current?.contains(e.target as Node)) close() }
+    let frame = 0
+    const follow = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place) }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey)
-    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('scroll', follow, true)
+    window.addEventListener('resize', follow)
     return () => {
+      cancelAnimationFrame(frame)
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('scroll', follow, true)
+      window.removeEventListener('resize', follow)
     }
   }, [open])
 
@@ -124,7 +136,7 @@ export function WorkerRowMenu({
         <div
           ref={menuRef}
           role="menu"
-          style={{ top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
+          style={{ top: pos?.top ?? -9999, left: pos?.left ?? -9999, visibility: pos?.hidden ? 'hidden' : undefined }}
           className="fixed z-[60] w-60 bg-white border border-stone-200 rounded-lg shadow-xl py-1 text-sm font-sans"
         >
           {view === 'main' ? (

@@ -15,7 +15,7 @@ import { classifyJob, getJobColorConfig, getCandyType, CANDY_TYPES, nameTableFor
 import type { Employee, WeeklyRecord } from '@/lib/types'
 import { useCompany } from '@/lib/company-context'
 import { getWeekTagInfo } from '@/lib/sssPeriods'
-import { recomputeSSSForWeek } from '@/lib/sss'
+import { refreshContributionsForWeek } from '@/lib/sss'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -443,11 +443,9 @@ export function WeeklySummaryPage({ employees }: Props) {
   const fetchData = useCallback(async (week: string, end: string, empIds: number[]) => {
     if (empIds.length === 0) { setDailyRecords([]); setWeeklyRecords([]); return }
     setLoading(true)
-    if (getWeekTagInfo(week).isSSSWeek) {
-      // Trigger B: refresh stored SSS deduction values before reading them.
-      try { await recomputeSSSForWeek(supabase, week) }
-      catch (err) { console.error('[weekly-summary] recomputeSSSForWeek failed', err) }
-    }
+    // Refresh auto-computed contributions (the SSS week's, or ones held over from it)
+    try { await refreshContributionsForWeek(supabase, week) }
+    catch (err) { console.error('[weekly-summary] refreshContributionsForWeek failed', err) }
     const [{ data: dr }, { data: wr }] = await Promise.all([
       fetchAllRows<DailyRecord>((from, to) => supabase.from('daily_records').select('*')
         .in('employee_id', empIds).gte('date', week).lte('date', end).order('id').range(from, to)),

@@ -15,6 +15,24 @@ import {
 const r2 = (n: number) => Math.round(n * 100) / 100
 const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(x, lo), hi)
 
+export type Contributions = { philhealth: number; sss: number; pagibig: number }
+const CONTRIBUTION_ORDER = ['philhealth', 'pagibig', 'sss'] as const
+
+/** Which contributions a week's pay can cover: PhilHealth, then Pag-IBIG, then SSS, each taken
+ *  in full only if what's left of the pay covers it. The rest is held over to the next week
+ *  with enough pay (as the payroll sheets do). */
+export function fitContributions(owed: Contributions, available: number): Contributions {
+  const out: Contributions = { philhealth: 0, sss: 0, pagibig: 0 }
+  let left = available
+  for (const k of CONTRIBUTION_ORDER) {
+    if (owed[k] > 0 && owed[k] <= left + 0.005) { out[k] = owed[k]; left -= owed[k] }
+  }
+  return out
+}
+
+const otherDeductions = (w?: { sss_loan: number; pagibig_loan: number; cash_advance: number; canteen: number; others: number }) =>
+  w ? Number(w.sss_loan) + Number(w.pagibig_loan) + Number(w.cash_advance) + Number(w.canteen) + Number(w.others) : 0
+
 export type SSSDerivedValues = {
   // Stored on weekly_records:
   philhealth: number
@@ -191,14 +209,15 @@ export async function recomputeSSSForWeek(
     const weekly = weekGrossByEmp.get(id) ?? 0
     const v = computeSSSValues(emp.daily_salary, monthly, weekly)
     const ex = existingById.get(id)
+    const paid = fitContributions(v, weekly - otherDeductions(ex))
     return [{
       employee_id: id,
       week_start: sssWeekStart,
       week_end: weekEnd,
       total_gross: v.total_gross,
-      sss: v.sss,
-      philhealth: v.philhealth,
-      pagibig: v.pagibig,
+      sss: paid.sss,
+      philhealth: paid.philhealth,
+      pagibig: paid.pagibig,
       sss_loan: ex?.sss_loan ?? 0,
       pagibig_loan: ex?.pagibig_loan ?? 0,
       cash_advance: ex?.cash_advance ?? 0,
@@ -222,6 +241,99 @@ export async function recomputeSSSForWeek(
   }
 
   console.log('[sss] recompute end', { rowsWritten: rows.length })
+  return { rowsWritten: rows.length }
+}
+
+/** Refresh the auto-computed contributions for any week: the month's SSS week gets the month's
+ *  contributions; the weeks after it get whatever that SSS week (or a later week) couldn't cover. */
+export async function refreshContributionsForWeek(client: SupabaseClient, weekStart: string) {
+  const period = getSSSPeriodForDate(weekStart)
+  if (weekStart === getLastWeekStartOfMonth(period.year, period.month)) return recomputeSSSForWeek(client, weekStart)
+  return recomputeHeldOverForWeek(client, weekStart)
+}
+
+/** A week before this month's SSS week: deduct last month's contributions that haven't been
+ *  taken yet, if this week's pay covers them. An item counts as taken once any amount of it
+ *  was deducted since last month's SSS week, so hand-entered amounts are never charged twice. */
+export async function recomputeHeldOverForWeek(
+  client: SupabaseClient,
+  weekStart: string,
+): Promise<{ rowsWritten: number }> {
+  const period = getSSSPeriodForDate(weekStart)
+  const prevY = period.month === 1 ? period.year - 1 : period.year
+  const prevM = period.month === 1 ? 12 : period.month - 1
+  const prev = getSSSPeriodForMonth(prevY, prevM)
+  const prevSSSWeek = getLastWeekStartOfMonth(prevY, prevM)
+  const weekEnd = getWeekEnd(weekStart)
+
+  const { data: daily, error: dErr } = await fetchAllRows<DailyRecordSlim>((from, to) => client
+    .from('daily_records')
+    .select('employee_id, date, daily_pay')
+    .gte('date', prev.start)
+    .lte('date', prev.end)
+    .order('id')
+    .range(from, to))
+  if (dErr) throw dErr
+  const { monthlyTotalByEmp, weekGrossByEmp: prevSSSWeekGross } = buildAggregates(daily, prevSSSWeek, getWeekEnd(prevSSSWeek))
+  const empIds = [...monthlyTotalByEmp.entries()].filter(([, t]) => t > 0).map(([id]) => id)
+  if (empIds.length === 0) return { rowsWritten: 0 }
+
+  type Paid = Contributions & WeeklyRecordExisting
+  const [{ data: emps, error: eErr }, { data: since, error: sErr }, { data: thisWeek, error: tErr }] = await Promise.all([
+    client.from('employees').select('employee_id, daily_salary').in('employee_id', empIds),
+    fetchAllRows<Paid>((from, to) => client.from('weekly_records')
+      .select('employee_id, week_start, sss, philhealth, pagibig, sss_loan, pagibig_loan, cash_advance, canteen, others')
+      .in('employee_id', empIds).gte('week_start', prevSSSWeek).lt('week_start', weekStart)
+      .order('id').range(from, to)),
+    fetchAllRows<DailyRecordSlim>((from, to) => client.from('daily_records')
+      .select('employee_id, date, daily_pay').in('employee_id', empIds)
+      .gte('date', weekStart).lte('date', weekEnd).order('id').range(from, to)),
+  ])
+  if (eErr) throw eErr
+  if (sErr) throw sErr
+  if (tErr) throw tErr
+
+  const takenSince = new Map<number, Contributions>()
+  for (const w of since) {
+    const t = takenSince.get(w.employee_id) ?? { philhealth: 0, sss: 0, pagibig: 0 }
+    for (const k of CONTRIBUTION_ORDER) t[k] += Number(w[k]) || 0
+    takenSince.set(w.employee_id, t)
+  }
+  const gross = new Map<number, number>()
+  for (const r of thisWeek) gross.set(r.employee_id, (gross.get(r.employee_id) ?? 0) + r.daily_pay)
+
+  // Who still owes something
+  const owing = new Map<number, Contributions>()
+  for (const e of (emps ?? []) as { employee_id: number; daily_salary: number }[]) {
+    const v = computeSSSValues(e.daily_salary, monthlyTotalByEmp.get(e.employee_id) ?? 0, prevSSSWeekGross.get(e.employee_id) ?? 0)
+    const t = takenSince.get(e.employee_id)
+    const left: Contributions = { philhealth: 0, sss: 0, pagibig: 0 }
+    for (const k of CONTRIBUTION_ORDER) if (!t || t[k] < 0.01) left[k] = v[k]
+    if (left.philhealth || left.sss || left.pagibig) owing.set(e.employee_id, left)
+  }
+  if (owing.size === 0) return { rowsWritten: 0 }
+
+  const { data: existing, error: xErr } = await client.from('weekly_records')
+    .select('employee_id, week_start, sss_loan, pagibig_loan, cash_advance, canteen, others')
+    .in('employee_id', [...owing.keys()]).eq('week_start', weekStart)
+  if (xErr) throw xErr
+  const exById = new Map((existing ?? []).map((w: WeeklyRecordExisting) => [w.employee_id, w]))
+
+  const rows = [...owing.entries()].flatMap(([id, left]) => {
+    const ex = exById.get(id)
+    const g = r2(gross.get(id) ?? 0)
+    const paid = fitContributions(left, g - otherDeductions(ex))
+    if (!ex && !paid.philhealth && !paid.sss && !paid.pagibig) return []
+    return [{
+      employee_id: id, week_start: weekStart, week_end: weekEnd, total_gross: g,
+      sss: paid.sss, philhealth: paid.philhealth, pagibig: paid.pagibig,
+      sss_loan: ex?.sss_loan ?? 0, pagibig_loan: ex?.pagibig_loan ?? 0, cash_advance: ex?.cash_advance ?? 0,
+      canteen: ex?.canteen ?? 0, others: ex?.others ?? 0, updated_at: new Date().toISOString(),
+    }]
+  })
+  if (rows.length === 0) return { rowsWritten: 0 }
+  const { error: upErr } = await client.from('weekly_records').upsert(rows, { onConflict: 'employee_id,week_start' })
+  if (upErr) throw upErr
   return { rowsWritten: rows.length }
 }
 

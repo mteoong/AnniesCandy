@@ -16,7 +16,7 @@ import { classifyJob, getJobColorConfig, CANDY_TYPES, nameTableFormat } from '@/
 import type { Employee, WeeklyRecord } from '@/lib/types'
 import { useCompany } from '@/lib/company-context'
 import { getWeekTagInfo } from '@/lib/sssPeriods'
-import { recomputeSSSForWeek } from '@/lib/sss'
+import { refreshContributionsForWeek } from '@/lib/sss'
 
 const WEDNESDAYS = listWednesdays(12)
 
@@ -130,11 +130,9 @@ export function DeductionsPage({ employees }: Props) {
     setLoading(true)
     if (empList.length === 0) { setRowData([]); setLoading(false); return }
 
-    if (getWeekTagInfo(week).isSSSWeek) {
-      // Trigger B: refresh stored SSS deduction values before reading them.
-      try { await recomputeSSSForWeek(supabase, week) }
-      catch (err) { console.error('[deductions] recomputeSSSForWeek failed', err) }
-    }
+    // Refresh auto-computed contributions (the SSS week's, or ones held over from it)
+    try { await refreshContributionsForWeek(supabase, week) }
+    catch (err) { console.error('[deductions] refreshContributionsForWeek failed', err) }
 
     const weekEnd = getWeekEnd(week)
     const [{ data: dailyData }, { data: weeklyData }] = await Promise.all([
