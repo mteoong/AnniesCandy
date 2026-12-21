@@ -4,10 +4,10 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 import {
-  calcDailyPay, calcComboPay, calcPiecewisePay,
+  calcDailyPay, calcComboPay, calcPiecewisePay, calcOvertimePay, calcAbsentHolidayPay,
   formatPeso, todayString,
 } from '@/lib/payroll'
-import { Toaster } from '@/components/ui/toast'
+import { Toaster, toast } from '@/components/ui/toast'
 import {
   JOB_COLOR_CONFIG, CANDY_CONFIG, PIECEWISE_PREFIXES, getPiecewiseTypeFromJob,
   getDailyJobColor, nameTableFormat,
@@ -15,11 +15,34 @@ import {
 } from '@/lib/types'
 import { useCompany } from '@/lib/company-context'
 import { ManageGroupsDialog, type GroupChange } from './ManageGroupsDialog'
+import { WorkerRowMenu, EditWorkerDialog, DeactivateWorkerDialog, type EmployeeEdits } from './WorkerRowMenu'
 
 type Attendance = 'present' | 'absent' | null
 type DailyRate = '0' | 'Half' | 'Full'
 /** holiday: a per-person override of the day's holiday setting (null/undefined = follow the day) */
-type WorkerState = { attendance: Attendance; extra: number; dailyRate: DailyRate; holiday?: HolidayType | null }
+type WorkerState = {
+  attendance: Attendance; extra: number; dailyRate: DailyRate; holiday?: HolidayType | null
+  /** Overtime hours (daily workers only) */
+  overtime?: number
+}
+
+const isGroupJob = (job: string) => getPiecewiseTypeFromJob(job) !== null || job.startsWith('COMBO #')
+
+/** A daily (office/production) worker's pay for the day */
+function dailyWorkerPay(worker: Employee, state: WorkerState, day: HolidayType, config: PayrollConfig): number {
+  const eh = state.holiday ?? day
+  const mult = getDailyMultiplier(state.dailyRate)
+  const base = mult > 0
+    ? calcDailyPay({ ...worker, daily_salary: worker.daily_salary * mult }, 0, eh, config)
+    : state.attendance === 'absent' ? calcAbsentHolidayPay(worker, eh, config, false) : 0
+  return base + state.extra + calcOvertimePay(worker, state.overtime ?? 0)
+}
+
+/** A candy/combo worker who is absent: only their 100% holiday pay plus any extra */
+function absentGroupPay(worker: Employee, state: WorkerState | undefined, day: HolidayType, config: PayrollConfig): number {
+  const eh = state?.holiday ?? day
+  return (state?.attendance === 'absent' ? calcAbsentHolidayPay(worker, eh, config, true) : 0) + (state?.extra ?? 0)
+}
 type CompletionStatus = 'none' | 'partial' | 'full'
 
 function getDailyMultiplier(rate: DailyRate): number {
@@ -226,7 +249,7 @@ function AttendanceControl({ value, onChange }: { value: Attendance; onChange: (
 
 // ── Worker row for combo / piecewise cards ────────────────────────────────────
 function CandyWorkerRow({
-  worker, attendance, override, holiday, pay, extra, onAttendance, onHoliday, onExtra, onNightshift,
+  worker, attendance, override, holiday, pay, extra, onAttendance, onHoliday, onExtra, onNightshift, menu,
 }: {
   worker: Employee
   attendance: Attendance
@@ -238,6 +261,7 @@ function CandyWorkerRow({
   onAttendance: (v: Attendance) => void
   onExtra: (x: number) => void
   onNightshift: (nightshift: boolean) => void
+  menu: React.ReactNode
 }) {
   const [extraInput, setExtraInput] = useState(extra === 0 ? '' : extra.toString())
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -291,13 +315,14 @@ function CandyWorkerRow({
           {formatPeso(pay)}
         </span>
       </div>
+      <div className="w-6 flex-shrink-0 flex justify-center">{menu}</div>
     </div>
   )
 }
 
 // ── Daily job card (no drag/drop) ─────────────────────────────────────────────
 function DailyJobCard({
-  job, workers, workerStates, config, holiday, saving, onAttendance, onRate, onExtra, onNightshift, onMarkAll,
+  job, workers, workerStates, config, holiday, saving, onAttendance, onRate, onExtra, onOvertime, onNightshift, onMarkAll, renderMenu,
 }: {
   job: string
   workers: Employee[]
@@ -308,8 +333,10 @@ function DailyJobCard({
   onAttendance: (w: Employee, v: Attendance) => void
   onRate: (w: Employee, choice: RateChoice) => void
   onExtra: (w: Employee, x: number) => void
+  onOvertime: (w: Employee, hours: number) => void
   onNightshift: (w: Employee, nightshift: boolean) => void
   onMarkAll: () => void
+  renderMenu: (w: Employee) => React.ReactNode
 }) {
   const cfg = JOB_COLOR_CONFIG[getDailyJobColor(job)]
   const inputtedCount = workers.filter((w) => workerStates.get(w.employee_id)?.attendance !== null).length
@@ -336,17 +363,17 @@ function DailyJobCard({
       <div className="flex items-center gap-3 px-4 py-1.5 bg-stone-50/60 border-b border-stone-50 text-xs font-medium text-stone-500 font-sans">
         <span className="w-[58px] flex-shrink-0" />
         <span className="flex-1 min-w-0">Name</span>
+        <span className="w-16 flex-shrink-0 text-right">Daily rate</span>
         <span className="w-[112px] flex-shrink-0 text-center">Rate</span>
         <span className="w-[88px] flex-shrink-0 text-center">Shift</span>
+        <span className="w-14 flex-shrink-0 text-center">OT hrs</span>
         <span className="w-20 flex-shrink-0 text-center">Extra</span>
         <span className="w-20 flex-shrink-0 text-right">Pay</span>
+        <span className="w-6 flex-shrink-0" />
       </div>
       {workers.map((worker) => {
         const state = workerStates.get(worker.employee_id) ?? { attendance: null, extra: 0, dailyRate: '0' as DailyRate }
-        const mult = getDailyMultiplier(state.dailyRate)
-        const extra = state.extra
-        const pay = mult === 0 ? extra
-          : calcDailyPay({ ...worker, daily_salary: worker.daily_salary * mult }, extra, state.holiday ?? holiday, config)
+        const pay = dailyWorkerPay(worker, state, holiday, config)
         return (
           <DailyWorkerRow
             key={worker.employee_id}
@@ -358,7 +385,9 @@ function DailyJobCard({
             onAttendance={(v) => onAttendance(worker, v)}
             onRate={(r) => onRate(worker, r)}
             onExtra={(x) => onExtra(worker, x)}
+            onOvertime={(h) => onOvertime(worker, h)}
             onNightshift={(n) => onNightshift(worker, n)}
+            menu={renderMenu(worker)}
           />
         )
       })}
@@ -367,7 +396,7 @@ function DailyJobCard({
 }
 
 function DailyWorkerRow({
-  worker, state, holiday, pay, saving, onAttendance, onRate, onExtra, onNightshift,
+  worker, state, holiday, pay, saving, onAttendance, onRate, onExtra, onOvertime, onNightshift, menu,
 }: {
   worker: Employee
   state: WorkerState
@@ -377,7 +406,9 @@ function DailyWorkerRow({
   onAttendance: (v: Attendance) => void
   onRate: (choice: RateChoice) => void
   onExtra: (x: number) => void
+  onOvertime: (hours: number) => void
   onNightshift: (nightshift: boolean) => void
+  menu: React.ReactNode
 }) {
   const [extraInput, setExtraInput] = useState(state.extra === 0 ? '' : state.extra.toString())
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -387,6 +418,17 @@ function DailyWorkerRow({
     setExtraInput(val)
     clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => onExtra(parseFloat(val) || 0), 500)
+  }
+
+  const ot = state.overtime ?? 0
+  const [otInput, setOtInput] = useState(ot === 0 ? '' : ot.toString())
+  const otDebounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => setOtInput(ot === 0 ? '' : ot.toString()), [ot])
+
+  const handleOvertime = (val: string) => {
+    setOtInput(val)
+    clearTimeout(otDebounceRef.current)
+    otDebounceRef.current = setTimeout(() => onOvertime(Math.max(0, parseFloat(val) || 0)), 500)
   }
 
   const isPresent = state.attendance === 'present'
@@ -403,6 +445,10 @@ function DailyWorkerRow({
         isPresent ? 'text-stone-800' : state.attendance === 'absent' ? 'text-stone-400' : 'text-stone-400',
       )}>
         {nameTableFormat(worker)}
+      </span>
+      {/* Daily rate (salary) */}
+      <span className="w-16 flex-shrink-0 text-right text-xs font-mono text-stone-500 tabular-nums" title="Daily rate">
+        {worker.daily_salary.toLocaleString('en-US', { maximumFractionDigits: 2 })}
       </span>
       {/* Rate dropdown */}
       <div className="w-[112px] flex-shrink-0 flex justify-center">
@@ -424,6 +470,15 @@ function DailyWorkerRow({
           onChange={(v) => onNightshift(v === 'night')}
         />
       </div>
+      {/* Overtime hours: (daily rate ÷ 8) × hours */}
+      <div className="w-14 flex-shrink-0 flex justify-center">
+        <input
+          type="number" value={otInput} onChange={(e) => handleOvertime(e.target.value)}
+          min={0} step="0.5" aria-label="Overtime hours"
+          title={ot > 0 ? `Overtime pay ${formatPeso(calcOvertimePay(worker, ot))}` : 'Overtime hours'}
+          className="w-12 px-1 py-1 text-sm font-sans text-right rounded-lg border border-stone-200 bg-white text-stone-700 focus:outline-none focus:ring-2 focus:ring-stone-300"
+        />
+      </div>
       {/* Extra */}
       <div className="w-20 flex-shrink-0 flex items-center justify-center gap-0.5">
         <span className="text-stone-400 text-xs flex-shrink-0">₱</span>
@@ -440,6 +495,7 @@ function DailyWorkerRow({
           : <span className={cn('text-sm font-mono font-semibold', pay > 0 ? 'text-stone-800' : 'text-stone-300')}>{formatPeso(pay)}</span>
         }
       </div>
+      <div className="w-6 flex-shrink-0 flex justify-center">{menu}</div>
     </div>
   )
 }
@@ -447,7 +503,7 @@ function DailyWorkerRow({
 // ── Combo group card ──────────────────────────────────────────────────────────
 function ComboCard({
   jobCode, workers, boxes, workerStates, config, holiday, saving,
-  onBoxes, onAttendance, onHoliday, onMarkAll, onExtra, onNightshift,
+  onBoxes, onAttendance, onHoliday, onMarkAll, onExtra, onNightshift, renderMenu,
 }: {
   jobCode: string; workers: Employee[]; boxes: number
   workerStates: Map<number, WorkerState>; config: PayrollConfig
@@ -458,6 +514,7 @@ function ComboCard({
   onMarkAll: () => void
   onExtra: (id: number, x: number) => void
   onNightshift: (worker: Employee, nightshift: boolean) => void
+  renderMenu: (w: Employee) => React.ReactNode
 }) {
   const cfg = CANDY_CONFIG.COMBO
 
@@ -501,6 +558,7 @@ function ComboCard({
         <span className="w-[88px] flex-shrink-0 text-center">Shift</span>
         <span className="w-20 flex-shrink-0 text-center">Extra</span>
         <span className="w-20 flex-shrink-0 text-right">Pay</span>
+        <span className="w-6 flex-shrink-0" />
       </div>
       <div className="flex flex-col flex-1">
         {workers.length === 0 ? (
@@ -512,7 +570,9 @@ function ComboCard({
             const state = workerStates.get(worker.employee_id)
             const attendance = state?.attendance ?? null
             const extra = state?.extra ?? 0
-            const pay = attendance === 'present' ? calcComboPay(worker, boxes, presentCount, state?.holiday ?? holiday, config) + extra : extra
+            const pay = attendance === 'present'
+              ? calcComboPay(worker, boxes, presentCount, state?.holiday ?? holiday, config) + extra
+              : absentGroupPay(worker, state, holiday, config)
             return (
               <CandyWorkerRow
                 key={worker.employee_id}
@@ -526,6 +586,7 @@ function ComboCard({
                 onHoliday={(h) => onHoliday(worker.employee_id, h)}
                 onExtra={(x) => onExtra(worker.employee_id, x)}
                 onNightshift={(nightshift) => onNightshift(worker, nightshift)}
+                menu={renderMenu(worker)}
               />
             )
           })
@@ -538,7 +599,7 @@ function ComboCard({
 // ── Piecewise group card ──────────────────────────────────────────────────────
 function PiecewiseCard({
   jobCode, type, workers, candy, workerStates, config, holiday, saving,
-  onCandy, onAttendance, onHoliday, onMarkAll, onExtra, onNightshift,
+  onCandy, onAttendance, onHoliday, onMarkAll, onExtra, onNightshift, renderMenu,
 }: {
   jobCode: string; type: PiecewiseType; workers: Employee[]; candy: number
   workerStates: Map<number, WorkerState>; config: PayrollConfig
@@ -549,6 +610,7 @@ function PiecewiseCard({
   onMarkAll: () => void
   onExtra: (id: number, x: number) => void
   onNightshift: (worker: Employee, nightshift: boolean) => void
+  renderMenu: (w: Employee) => React.ReactNode
 }) {
   const cfg = CANDY_CONFIG[type]
 
@@ -596,6 +658,7 @@ function PiecewiseCard({
         <span className="w-[88px] flex-shrink-0 text-center">Shift</span>
         <span className="w-20 flex-shrink-0 text-center">Extra</span>
         <span className="w-20 flex-shrink-0 text-right">Pay</span>
+        <span className="w-6 flex-shrink-0" />
       </div>
       <div className="flex flex-col flex-1">
         {workers.length === 0 ? (
@@ -607,7 +670,9 @@ function PiecewiseCard({
             const state = workerStates.get(worker.employee_id)
             const attendance = state?.attendance ?? null
             const extra = state?.extra ?? 0
-            const pay = attendance === 'present' ? calcBasePay(worker, state?.holiday ?? holiday) + extra : extra
+            const pay = attendance === 'present'
+              ? calcBasePay(worker, state?.holiday ?? holiday) + extra
+              : absentGroupPay(worker, state, holiday, config)
             return (
               <CandyWorkerRow
                 key={worker.employee_id}
@@ -621,6 +686,7 @@ function PiecewiseCard({
                 onHoliday={(h) => onHoliday(worker.employee_id, h)}
                 onExtra={(x) => onExtra(worker.employee_id, x)}
                 onNightshift={(nightshift) => onNightshift(worker, nightshift)}
+                menu={renderMenu(worker)}
               />
             )
           })
@@ -721,18 +787,26 @@ export function DailyPage({
   const allWorkersRef = useRef(allWorkers)
   useEffect(() => { allWorkersRef.current = allWorkers }, [allWorkers])
 
+  // Employees with a saved record on the selected date (set by fetchRecords)
+  const [recordIds, setRecordIds] = useState<Set<number>>(new Set())
+  // Inactive employees only show on dates where they already have a record
+  const shownWorkers = useMemo(
+    () => allWorkers.filter((e) => e.is_active || recordIds.has(e.employee_id)),
+    [allWorkers, recordIds],
+  )
+
   // Derive categories from mutable list
   const dailyWorkers = useMemo(() =>
-    allWorkers.filter((e) => !getPiecewiseTypeFromJob(e.job) && !e.job.startsWith('COMBO #')),
-    [allWorkers],
+    shownWorkers.filter((e) => !getPiecewiseTypeFromJob(e.job) && !e.job.startsWith('COMBO #')),
+    [shownWorkers],
   )
   const comboWorkers = useMemo(() =>
-    allWorkers.filter((e) => e.job.startsWith('COMBO #')),
-    [allWorkers],
+    shownWorkers.filter((e) => e.job.startsWith('COMBO #')),
+    [shownWorkers],
   )
   const piecewiseWorkers = useMemo(() =>
-    allWorkers.filter((e) => getPiecewiseTypeFromJob(e.job) !== null),
-    [allWorkers],
+    shownWorkers.filter((e) => getPiecewiseTypeFromJob(e.job) !== null),
+    [shownWorkers],
   )
 
   const { selectedCompany } = useCompany()
@@ -746,10 +820,63 @@ export function DailyPage({
     }))
   }
 
+  // ── Row ⋯ menu: edit details, move to a group, deactivate ─────────────────────
+  const [editingWorker, setEditingWorker] = useState<Employee | null>(null)
+  const [deactivatingWorker, setDeactivatingWorker] = useState<Employee | null>(null)
+
+  const companyJobs = useMemo(
+    () => [...new Set(allWorkers.filter((w) => w.company === selectedCompany && w.is_active).map((w) => w.job))],
+    [allWorkers, selectedCompany],
+  )
+
+  const handleMoveWorker = async (worker: Employee, job: string) => {
+    // Candy and combo groups share a shift: join the group's shift if it already has people
+    const member = allWorkersRef.current.find((w) =>
+      w.job === job && w.company === worker.company && w.is_active && w.employee_id !== worker.employee_id)
+    const nightshift = isGroupJob(job) && member ? member.nightshift : worker.nightshift
+    const { error } = await supabase.from('employees').update({ job, nightshift }).eq('employee_id', worker.employee_id)
+    if (error) { toast(`Couldn't move ${worker.first_name}: ${error.message}`, 'error'); return }
+    setAllWorkers((prev) => prev.map((w) => w.employee_id === worker.employee_id ? { ...w, job, nightshift } : w))
+    toast(`Moved ${worker.first_name} ${worker.last_name} to ${job}`)
+  }
+
+  const handleEditWorker = async (worker: Employee, edits: EmployeeEdits): Promise<string | null> => {
+    const { error } = await supabase.from('employees').update(edits).eq('employee_id', worker.employee_id)
+    if (error) return `Couldn't save: ${error.message}`
+    const updated = { ...worker, ...edits }
+    setAllWorkers((prev) => prev.map((w) => w.employee_id === worker.employee_id ? updated : w))
+    // A daily worker's pay depends on salary and shift: re-save the open date's record
+    const state = workerStates.get(worker.employee_id)
+    if (!isGroupJob(worker.job) && state && state.attendance !== null
+      && (edits.daily_salary !== worker.daily_salary || edits.nightshift !== worker.nightshift)) {
+      await upsertDailyWorker(updated, state, holiday)
+    }
+    toast(`Saved ${updated.first_name} ${updated.last_name}`)
+    return null
+  }
+
+  const handleDeactivateWorker = async (worker: Employee): Promise<string | null> => {
+    const { error } = await supabase.from('employees').update({ is_active: false }).eq('employee_id', worker.employee_id)
+    if (error) return `Couldn't deactivate: ${error.message}`
+    setAllWorkers((prev) => prev.map((w) => w.employee_id === worker.employee_id ? { ...w, is_active: false } : w))
+    toast(`Deactivated ${worker.first_name} ${worker.last_name}`)
+    return null
+  }
+
+  const renderMenu = (worker: Employee) => (
+    <WorkerRowMenu
+      worker={worker}
+      jobs={companyJobs}
+      onEdit={() => setEditingWorker(worker)}
+      onMove={(job) => handleMoveWorker(worker, job)}
+      onDeactivate={() => setDeactivatingWorker(worker)}
+    />
+  )
+
   // ── Flip shifts (piecewise + combo for selected company) ─────────────────────
   const handleFlipShifts = async () => {
     const targets = allWorkersRef.current.filter((w) =>
-      w.company === selectedCompany &&
+      w.company === selectedCompany && w.is_active &&
       (getPiecewiseTypeFromJob(w.job) !== null || w.job.startsWith('COMBO #')),
     )
     const toNightIds = targets.filter((w) => !w.nightshift).map((w) => w.employee_id)
@@ -899,7 +1026,7 @@ export function DailyPage({
 
     const { data } = await supabase
       .from('daily_records')
-      .select('employee_id, daily_pay, holiday, pieces, job, hours')
+      .select('*')
       .eq('date', d)
       .in('employee_id', ids)
 
@@ -915,31 +1042,40 @@ export function DailyPage({
       if (dayHoliday) setHoliday(dayHoliday)
     }
     if (data) {
-      data.forEach((r: { employee_id: number; daily_pay: number; holiday: HolidayType; pieces: number; job: string; hours: number }) => {
-        const dailyRate = rateFromHours(r.hours ?? 8)
+      type Row = {
+        employee_id: number; daily_pay: number; holiday: HolidayType; pieces: number; job: string; hours: number
+        overtime_hours: number | null; attendance: 'present' | 'absent' | null
+      }
+      data.forEach((r: Row) => {
         const override = r.holiday && r.holiday !== dayHoliday ? r.holiday : null
-        if (r.daily_pay > 0) {
-          const isGroupWorker = r.job && (getPiecewiseTypeFromJob(r.job) !== null || r.job.startsWith('COMBO #'))
-          if (isGroupWorker) {
-            // Group workers: extra is not reconstructed on load (combo/piecewise pay can't be reversed)
-            next.set(r.employee_id, { attendance: 'present', extra: 0, dailyRate: 'Full', holiday: override })
-          } else {
-            const emp = workers.find((e) => e.employee_id === r.employee_id)
-            const mult = getDailyMultiplier(dailyRate)
-            const base = emp ? calcDailyPay({ ...emp, daily_salary: emp.daily_salary * mult }, 0, r.holiday, config) : 0
-            const extra = Math.max(0, r.daily_pay - base)
-            next.set(r.employee_id, { attendance: 'present', extra: Math.round(extra * 100) / 100, dailyRate, holiday: override })
-          }
+        // Older rows have no attendance: then paid means present
+        const attendance: Attendance = r.attendance ?? (r.daily_pay > 0 ? 'present' : 'absent')
+        const overtime = Number(r.overtime_hours) || 0
+        const emp = workers.find((e) => e.employee_id === r.employee_id)
+        if (r.job && isGroupJob(r.job)) {
+          // Group workers: extra is not reconstructed on load (combo/piecewise pay can't be reversed),
+          // except for absent workers, whose pay is only holiday pay + extra
+          const absentExtra = attendance === 'absent' && emp
+            ? Math.max(0, r.daily_pay - calcAbsentHolidayPay(emp, r.holiday, config, true)) : 0
+          next.set(r.employee_id, {
+            attendance, extra: Math.round(absentExtra * 100) / 100,
+            dailyRate: attendance === 'present' ? 'Full' : '0', holiday: override,
+          })
           // Reconstruct candy per group: pieces = Math.round(candy / presentCount) per worker,
           // so summing all present workers' pieces gives back ≈ total candy
-          if (r.pieces > 0 && r.job && getPiecewiseTypeFromJob(r.job)) {
+          if (attendance === 'present' && r.pieces > 0 && getPiecewiseTypeFromJob(r.job)) {
             candySums.set(r.job, (candySums.get(r.job) ?? 0) + r.pieces)
           }
         } else {
-          next.set(r.employee_id, { attendance: 'absent', extra: 0, dailyRate: '0', holiday: override })
+          const dailyRate = r.daily_pay > 0 || r.attendance ? rateFromHours(r.hours ?? 8) : '0'
+          const state: WorkerState = { attendance, extra: 0, dailyRate, holiday: override, overtime }
+          const base = emp ? dailyWorkerPay(emp, { ...state, holiday: r.holiday }, r.holiday, config) : 0
+          const extra = Math.max(0, r.daily_pay - base)
+          next.set(r.employee_id, { ...state, extra: Math.round(extra * 100) / 100 })
         }
       })
     }
+    setRecordIds(new Set((data ?? []).map((r: { employee_id: number }) => r.employee_id)))
     setWorkerStates(next)
     setCandyMap(candySums)
     setLoading(false)
@@ -951,17 +1087,16 @@ export function DailyPage({
   const upsertDailyWorker = useCallback(async (worker: Employee, state: WorkerState, h: HolidayType) => {
     setSavingWorkers((p) => new Set(p).add(worker.employee_id))
     // Only delete if nothing has been set at all
-    if (state.attendance === null && state.dailyRate === '0' && state.extra === 0) {
+    if (state.attendance === null && state.dailyRate === '0' && state.extra === 0 && !state.overtime) {
       await supabase.from('daily_records').delete().match({ employee_id: worker.employee_id, date })
     } else {
-      const mult = getDailyMultiplier(state.dailyRate)
-      const extra = state.extra
       const eh = state.holiday ?? h
-      const pay = mult === 0 ? extra : calcDailyPay({ ...worker, daily_salary: worker.daily_salary * mult }, extra, eh, config)
+      const pay = dailyWorkerPay(worker, state, h, config)
       await supabase.from('daily_records').upsert({
         employee_id: worker.employee_id, date, job: worker.job,
         hours: hoursFromRate(state.dailyRate), pieces: 0,
         daily_pay: pay, nightshift: worker.nightshift, holiday: eh,
+        overtime_hours: state.overtime ?? 0, attendance: state.attendance ?? 'absent',
       }, { onConflict: 'employee_id,date' })
     }
     setSavingWorkers((p) => { const s = new Set(p); s.delete(worker.employee_id); return s })
@@ -979,8 +1114,11 @@ export function DailyPage({
       await supabase.from('daily_records').upsert(
         toUpsert.map((w) => ({
           employee_id: w.employee_id, date, job: w.job, hours: 8, pieces: 0,
-          daily_pay: states.get(w.employee_id)?.attendance === 'present' ? calcComboPay(w, boxes, presentCount, states.get(w.employee_id)?.holiday ?? h, config) + (states.get(w.employee_id)?.extra ?? 0) : (states.get(w.employee_id)?.extra ?? 0),
+          daily_pay: states.get(w.employee_id)?.attendance === 'present'
+            ? calcComboPay(w, boxes, presentCount, states.get(w.employee_id)?.holiday ?? h, config) + (states.get(w.employee_id)?.extra ?? 0)
+            : absentGroupPay(w, states.get(w.employee_id), h, config),
           nightshift: w.nightshift, holiday: states.get(w.employee_id)?.holiday ?? h,
+          attendance: states.get(w.employee_id)?.attendance ?? 'absent',
         })),
         { onConflict: 'employee_id,date' },
       )
@@ -1005,13 +1143,14 @@ export function DailyPage({
         toUpsert.map((w) => {
           const isPresent = states.get(w.employee_id)?.attendance === 'present'
           const eh = states.get(w.employee_id)?.holiday ?? h
-          let pay = 0
-          if (isPresent) pay = calcPiecewisePay(type, w, candy, presentCount, eh, config)
-          pay += states.get(w.employee_id)?.extra ?? 0
+          const pay = isPresent
+            ? calcPiecewisePay(type, w, candy, presentCount, eh, config) + (states.get(w.employee_id)?.extra ?? 0)
+            : absentGroupPay(w, states.get(w.employee_id), h, config)
           return {
             employee_id: w.employee_id, date, job: w.job, hours: 8,
             pieces: isPresent ? Math.round(candy / Math.max(presentCount, 1)) : 0,
             daily_pay: pay, nightshift: w.nightshift, holiday: eh,
+            attendance: isPresent ? 'present' : 'absent',
           }
         }),
         { onConflict: 'employee_id,date' },
@@ -1044,6 +1183,13 @@ export function DailyPage({
   const handleDailyExtra = (worker: Employee, extra: number) => {
     const cur = workerStates.get(worker.employee_id) ?? { attendance: null, extra: 0, dailyRate: '0' as DailyRate }
     const next = { ...cur, extra, attendance: cur.attendance ?? 'absent' } as WorkerState
+    setWorkerStates((m) => new Map(m).set(worker.employee_id, next))
+    upsertDailyWorker(worker, next, holiday)
+  }
+
+  const handleDailyOvertime = (worker: Employee, overtime: number) => {
+    const cur = workerStates.get(worker.employee_id) ?? { attendance: null, extra: 0, dailyRate: '0' as DailyRate }
+    const next = { ...cur, overtime, attendance: cur.attendance ?? 'absent' } as WorkerState
     setWorkerStates((m) => new Map(m).set(worker.employee_id, next))
     upsertDailyWorker(worker, next, holiday)
   }
@@ -1308,7 +1454,9 @@ export function DailyPage({
                             onAttendance={handleDailyAttendance}
                             onRate={handleDailyRate}
                             onExtra={handleDailyExtra}
+                            onOvertime={handleDailyOvertime}
                             onNightshift={handleDailyNightshift}
+                            renderMenu={renderMenu}
                             onMarkAll={() => handleDailyMarkAll(workers)}
                           />
                         </div>
@@ -1328,7 +1476,9 @@ export function DailyPage({
                             onAttendance={handleDailyAttendance}
                             onRate={handleDailyRate}
                             onExtra={handleDailyExtra}
+                            onOvertime={handleDailyOvertime}
                             onNightshift={handleDailyNightshift}
+                            renderMenu={renderMenu}
                             onMarkAll={() => handleDailyMarkAll(workers)}
                           />
                         </div>
@@ -1351,6 +1501,7 @@ export function DailyPage({
                           onMarkAll={() => handleComboMarkAll(jobCode, workers)}
                           onExtra={(id, x) => handleComboExtra(jobCode, workers, id, x)}
                           onNightshift={(worker, nightshift) => handleComboWorkerNightshift(jobCode, workers, worker, nightshift)}
+                          renderMenu={renderMenu}
                         />
                       </div>
                     ))}
@@ -1375,6 +1526,7 @@ export function DailyPage({
                             onMarkAll={() => handlePiecewiseMarkAll(jobCode, type, workers)}
                             onExtra={(id, x) => handlePiecewiseExtra(jobCode, type, workers, id, x)}
                             onNightshift={(worker, nightshift) => handlePiecewiseWorkerNightshift(jobCode, type, workers, worker, nightshift)}
+                            renderMenu={renderMenu}
                           />
                         </div>
                       ))}
@@ -1396,10 +1548,12 @@ export function DailyPage({
         <ManageGroupsDialog
           open={manageOpen}
           onOpenChange={setManageOpen}
-          workers={allWorkers.filter((w) => w.company === selectedCompany)}
+          workers={allWorkers.filter((w) => w.company === selectedCompany && w.is_active)}
           company={selectedCompany}
           onSaved={handleGroupsSaved}
         />
+        <EditWorkerDialog worker={editingWorker} onClose={() => setEditingWorker(null)} onSave={handleEditWorker} />
+        <DeactivateWorkerDialog worker={deactivatingWorker} onClose={() => setDeactivatingWorker(null)} onConfirm={handleDeactivateWorker} />
       </div>
     </div>
   )

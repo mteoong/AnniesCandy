@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchAllRows } from '@/lib/fetchAll'
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import { ModuleRegistry, AllCommunityModule, type ColDef, type CellValueChangedEvent, type IsFullWidthRowParams } from 'ag-grid-community'
@@ -137,9 +138,9 @@ export function DeductionsPage({ employees }: Props) {
 
     const weekEnd = getWeekEnd(week)
     const [{ data: dailyData }, { data: weeklyData }] = await Promise.all([
-      supabase.from('daily_records').select('employee_id, daily_pay')
+      fetchAllRows<{ employee_id: number; daily_pay: number }>((from, to) => supabase.from('daily_records').select('employee_id, daily_pay')
         .in('employee_id', empList.map((e) => e.employee_id))
-        .gte('date', week).lte('date', weekEnd),
+        .gte('date', week).lte('date', weekEnd).order('id').range(from, to)),
       supabase.from('weekly_records').select('*')
         .in('employee_id', empList.map((e) => e.employee_id))
         .eq('week_start', week),
@@ -152,9 +153,12 @@ export function DeductionsPage({ employees }: Props) {
     const weeklyMap = new Map<number, WeeklyRecord>()
     for (const r of (weeklyData ?? []) as WeeklyRecord[]) weeklyMap.set(r.employee_id, r)
 
+    // Inactive employees only show for weeks where they have pay or deductions
+    const shown = empList.filter((e) => e.is_active || grossMap.has(e.employee_id) || weeklyMap.has(e.employee_id))
+
     // empList is already sorted by job — group preserving that order
     const jobGroups = new Map<string, Employee[]>()
-    for (const e of empList) {
+    for (const e of shown) {
       if (!jobGroups.has(e.job)) jobGroups.set(e.job, [])
       jobGroups.get(e.job)!.push(e)
     }
@@ -229,14 +233,21 @@ export function DeductionsPage({ employees }: Props) {
       // get confused when their input vanishes.
       const isAutoComputedField = field === 'sss' || field === 'philhealth' || field === 'pagibig'
       const lockedByAutoCompute = tagInfo.isSSSWeek && isAutoComputedField
+      // Highlight the columns that should be filled this week
+      const isDue = tagInfo.dueFields.includes(field)
       return {
         field, headerName: DEDUCTION_LABELS[field], width: 110,
+        headerStyle: isDue ? { backgroundColor: '#fff3c4' } : undefined,
         editable: (params) => !params.data?._isHeader && !lockedByAutoCompute,
         singleClickEdit: true,
         valueFormatter: pesoFormatter,
-        cellStyle: lockedByAutoCompute
-          ? { color: '#9297a0', fontStyle: 'italic' as const }
-          : undefined,
+        cellStyle: (params) => {
+          if (params.data?._isHeader) return undefined
+          return {
+            ...(isDue ? { backgroundColor: '#fff8e1' } : {}),
+            ...(lockedByAutoCompute ? { color: '#9297a0', fontStyle: 'italic' as const } : {}),
+          }
+        },
         valueSetter: (params) => {
           const val = parseFloat(params.newValue)
           params.data[field] = isNaN(val) ? 0 : val
@@ -261,7 +272,7 @@ export function DeductionsPage({ employees }: Props) {
         }
       },
     },
-  ], [tagInfo.isSSSWeek])
+  ], [tagInfo.isSSSWeek, tagInfo.dueFields])
 
   const isFullWidthRow = useCallback((params: IsFullWidthRowParams<DeductionRow>) => {
     return !!params.rowNode.data?._isHeader
@@ -280,6 +291,11 @@ export function DeductionsPage({ employees }: Props) {
           <WednesdayPicker value={selectedWeek} options={WEDNESDAYS} onChange={setSelectedWeek} />
           {tagInfo.label && (
             <span className="text-stone-500 font-sans text-sm">· {tagInfo.label}</span>
+          )}
+          {tagInfo.dueFields.length > 0 && (
+            <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-[#fff8e1] border border-[#f5d77a] text-xs text-stone-700">
+              {tagInfo.isSSSWeek ? 'Filled automatically' : 'Fill in'}: {tagInfo.dueFields.map((f) => DEDUCTION_LABELS[f as DeductionField]).join(', ')}
+            </span>
           )}
           {saving && <span className="text-stone-400 text-xs font-mono ml-auto">saving…</span>}
         </div>

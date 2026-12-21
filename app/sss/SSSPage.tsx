@@ -11,8 +11,8 @@ import { supabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 import { formatPeso } from '@/lib/payroll'
 import { getSSSTableView, recomputeSSSForWeek, type SSSTableRow } from '@/lib/sss'
-import { getLastWednesdayOfMonth, getSSSPeriodForMonth } from '@/lib/sssPeriods'
-import { classifyJob, getJobColorConfig, CANDY_TYPES, nameTableFormat } from '@/lib/types'
+import { getLastWeekStartOfMonth, getSSSPeriodForMonth } from '@/lib/sssPeriods'
+import { classifyJob, getJobColorConfig, CANDY_TYPES } from '@/lib/types'
 import { useCompany } from '@/lib/company-context'
 
 ModuleRegistry.registerModules([AllCommunityModule])
@@ -119,14 +119,24 @@ const CATEGORIES: { id: Category; label: string }[] = [
 
 const CANDY_TYPE_ORDER = Object.fromEntries(CANDY_TYPES.map((t, i) => [t, i]))
 
+const WEEK_LABELS = ['1st Week', '2nd Week', '3rd Week', '4th Week', '5th Week']
+
 type GridRow = {
   _isHeader?: boolean
   _label?: string
   _headerBg?: string
   _headerText?: string
   _dot?: string
-  name: string
+  last_name: string
+  first_name: string
+  middle_name: string
+  sss_num: string
+  pagibig_num: string
+  philhealth_num: string
+  tin_num: string
   daily_salary: number
+  /** Gross per payroll week */
+  weeks: number[]
   monthly_total: number
   total_mcr: number
   mcr_employer: number
@@ -147,7 +157,9 @@ function makeJobHeaderRow(job: string): GridRow {
   return {
     _isHeader: true, _label: job,
     _headerBg: cfg.headerBg, _headerText: cfg.text, _dot: cfg.dot,
-    name: '', daily_salary: 0, monthly_total: 0, total_mcr: 0,
+    last_name: '', first_name: '', middle_name: '',
+    sss_num: '', pagibig_num: '', philhealth_num: '', tin_num: '',
+    daily_salary: 0, weeks: [], monthly_total: 0, total_mcr: 0,
     mcr_employer: 0, mcr_employee: 0, mcr_total: 0,
     sss_employer: 0, sss_employee: 0, sss_total: 0, ec: 0, sss_contribution: 0,
     pagibig_employer: 0, pagibig_employee: 0, pagibig_total: 0,
@@ -156,8 +168,15 @@ function makeJobHeaderRow(job: string): GridRow {
 
 function toGridRow(r: SSSTableRow): GridRow {
   return {
-    name: nameTableFormat(r),
+    last_name: r.last_name,
+    first_name: r.first_name,
+    middle_name: r.middle_name ?? '',
+    sss_num: r.sss_num ?? '',
+    pagibig_num: r.pagibig_num ?? '',
+    philhealth_num: r.philhealth_num ?? '',
+    tin_num: r.tin_num ?? '',
     daily_salary: r.daily_salary,
+    weeks: r.weekly_totals,
     monthly_total: r.monthly_total,
     total_mcr: r.total_mcr,
     mcr_employer: r.mcr_employer,
@@ -176,12 +195,14 @@ function toGridRow(r: SSSTableRow): GridRow {
 
 function sumRows(rows: SSSTableRow[]) {
   const acc = {
+    weeks: [] as number[],
     monthly_total: 0, total_mcr: 0,
     mcr_employer: 0, mcr_employee: 0, mcr_total: 0,
     sss_employer: 0, sss_employee: 0, sss_total: 0, ec: 0, sss_contribution: 0,
     pagibig_employer: 0, pagibig_employee: 0, pagibig_total: 0,
   }
   for (const r of rows) {
+    r.weekly_totals.forEach((w, i) => { acc.weeks[i] = (acc.weeks[i] ?? 0) + w })
     acc.monthly_total += r.monthly_total
     acc.total_mcr += r.total_mcr
     acc.mcr_employer += r.mcr_employer
@@ -247,12 +268,13 @@ export function SSSPage() {
     () => getSSSPeriodForMonth(selectedYM.year, selectedYM.month),
     [selectedYM],
   )
+  const weekCount = period.totalWeeks
 
   const loadData = useCallback(async (ym: YM) => {
     setLoading(true)
     setError(null)
     try {
-      const sssWeekStart = getLastWednesdayOfMonth(ym.year, ym.month)
+      const sssWeekStart = getLastWeekStartOfMonth(ym.year, ym.month)
       await recomputeSSSForWeek(supabase, sssWeekStart)
       const data = await getSSSTableView(supabase, ym.year, ym.month)
       setRows(data)
@@ -300,7 +322,11 @@ export function SSSPage() {
 
   const grandTotal = useMemo((): GridRow | null => {
     if (categoryRows.length === 0) return null
-    return { name: 'Grand Total', daily_salary: 0, ...sumRows(categoryRows) }
+    return {
+      last_name: 'Grand Total', first_name: '', middle_name: '',
+      sss_num: '', pagibig_num: '', philhealth_num: '', tin_num: '',
+      daily_salary: 0, ...sumRows(categoryRows),
+    }
   }, [categoryRows])
 
   const pinnedBottomRowData = useMemo(
@@ -321,14 +347,23 @@ export function SSSPage() {
       headerClass: 'ag-right-aligned-header',
     })
     return [
-      {
-        field: 'name', headerName: 'Name', minWidth: 160, flex: 2,
-        cellStyle: (params) => ({
-          fontWeight: params.node.rowPinned === 'bottom' ? 700 : 500,
-        }),
-      },
-      money('daily_salary', 'Daily Salary'),
-      money('monthly_total', 'Monthly Total', 120),
+      ...(['last_name', 'first_name', 'middle_name'] as const).map((field, i): ColDef<GridRow> => ({
+        field, headerName: ['Surname', 'Given Name', 'Middle Name'][i], width: i === 0 ? 140 : 130, pinned: 'left',
+        cellStyle: (params) => ({ fontWeight: params.node.rowPinned === 'bottom' ? 700 : 500 }),
+      })),
+      ...(['sss_num', 'pagibig_num', 'philhealth_num', 'tin_num'] as const).map((field, i): ColDef<GridRow> => ({
+        field, headerName: ['SSS No.', 'Pag-IBIG No.', 'PhilHealth No.', 'TIN'][i], width: 125,
+        cellStyle: { color: '#616670', fontVariantNumeric: 'tabular-nums' },
+      })),
+      money('daily_salary', 'Daily Rate', 100),
+      ...Array.from({ length: weekCount }, (_, i): ColDef<GridRow> => ({
+        colId: `week${i}`, headerName: WEEK_LABELS[i], width: 105,
+        valueGetter: (p) => p.data?.weeks?.[i] ?? 0,
+        valueFormatter: pesoFmt,
+        cellStyle: (params) => ({ textAlign: 'right', fontWeight: params.node.rowPinned === 'bottom' ? 700 : 400 }),
+        headerClass: 'ag-right-aligned-header',
+      })),
+      money('monthly_total', 'Total', 120),
       money('total_mcr', 'Total MCR'),
       money('mcr_employer', 'MCR Empr'),
       money('mcr_employee', 'MCR Empe'),
@@ -342,7 +377,7 @@ export function SSSPage() {
       money('pagibig_employee', 'PIB Empe'),
       money('pagibig_total', 'PIB Total'),
     ]
-  }, [])
+  }, [weekCount])
 
   const isFullWidthRow = useCallback(
     (params: IsFullWidthRowParams<GridRow>) => !params.rowNode.rowPinned && !!params.rowNode.data?._isHeader,
@@ -361,19 +396,31 @@ export function SSSPage() {
     try {
       const jsPDF = (await import('jspdf')).default
       const autoTable = (await import('jspdf-autotable')).default
-      const doc = new jsPDF('l', 'mm', 'a4')
+      // Printed on 216 × 356 mm (long bond), landscape
+      const doc = new jsPDF({ orientation: 'l', unit: 'mm', format: [216, 356] })
       const periodLabel = formatPeriodRange(period.start, period.end)
       const fp = (n: number) => n === 0 ? '—' : n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 
+      const weekHeaders = WEEK_LABELS.slice(0, period.totalWeeks)
       const headers = [
-        'Name', 'Daily Salary', 'Monthly Total', 'Total MCR',
+        'Surname', 'Given Name', 'Middle Name', 'SSS No.', 'Daily Rate', ...weekHeaders, 'Total', 'Total MCR',
         'MCR Empr', 'MCR Empe', 'MCR Total',
         'SSS Empr', 'SSS Empe', 'SSS Total', 'EC', 'SSS Contrib.',
         'PIB Empr', 'PIB Empe', 'PIB Total',
       ]
-      const columnStyles: Record<number, object> = { 0: { cellWidth: 42, halign: 'left' } }
-      for (let i = 1; i <= 14; i++) {
-        columnStyles[i] = { cellWidth: i === 10 ? 10 : 16, halign: 'right' }
+      // 216 × 356 mm landscape, 10 mm margins: 336 mm usable.
+      // Names 26 + 25 + 22, SSS No. 20, EC 8; the rest share what's left.
+      const MARGIN = 10
+      const fixed = 26 + 25 + 22 + 20 + 8
+      const moneyCols = headers.length - 5
+      const moneyW = (356 - 2 * MARGIN - fixed) / moneyCols
+      const columnStyles: Record<number, object> = {
+        0: { cellWidth: 26, halign: 'left' }, 1: { cellWidth: 25, halign: 'left' },
+        2: { cellWidth: 22, halign: 'left' }, 3: { cellWidth: 20, halign: 'left' },
+      }
+      const ecIdx = headers.indexOf('EC')
+      for (let i = 4; i < headers.length; i++) {
+        columnStyles[i] = { cellWidth: i === ecIdx ? 8 : moneyW, halign: 'right' }
       }
 
       const sections: { label: string; category: Category }[] = [
@@ -402,10 +449,10 @@ export function SSSPage() {
 
         doc.setFont('helvetica', 'bold')
         doc.setFontSize(13)
-        doc.text(`SSS REPORT — ${selectedCompany} — ${label}`, 14, 12)
+        doc.text(`SSS REPORT — ${selectedCompany} — ${label}`, MARGIN, 12)
         doc.setFont('helvetica', 'normal')
         doc.setFontSize(9)
-        doc.text(periodLabel, 14, 19)
+        doc.text(periodLabel, MARGIN, 19)
 
         const body: (string | { content: string; styles?: object; colSpan?: number })[][] = []
         for (const [job, jobRows] of catGroups) {
@@ -415,8 +462,8 @@ export function SSSPage() {
             styles: { fontStyle: 'bold' as const, fillColor: [240, 240, 240] as [number, number, number] },
           }])
           body.push(...jobRows.map((r) => [
-            nameTableFormat(r),
-            fp(r.daily_salary), fp(r.monthly_total), fp(r.total_mcr),
+            r.last_name, r.first_name, r.middle_name ?? '', r.sss_num ?? '',
+            fp(r.daily_salary), ...r.weekly_totals.map(fp), fp(r.monthly_total), fp(r.total_mcr),
             fp(r.mcr_employer), fp(r.mcr_employee), fp(r.mcr_total),
             fp(r.sss_employer), fp(r.sss_employee), fp(r.sss_total),
             String(r.ec), fp(r.sss_contribution),
@@ -426,7 +473,7 @@ export function SSSPage() {
 
         const sums = sumRows(catRows)
         body.push([
-          'Grand Total', '—', fp(sums.monthly_total), fp(sums.total_mcr),
+          'Grand Total', '', '', '', '—', ...sums.weeks.map(fp), fp(sums.monthly_total), fp(sums.total_mcr),
           fp(sums.mcr_employer), fp(sums.mcr_employee), fp(sums.mcr_total),
           fp(sums.sss_employer), fp(sums.sss_employee), fp(sums.sss_total),
           String(sums.ec), fp(sums.sss_contribution),
@@ -434,10 +481,10 @@ export function SSSPage() {
         ])
 
         autoTable(doc, {
-          head: [headers], body, startY: 25,
+          head: [headers], body, startY: 25, margin: { left: MARGIN, right: MARGIN },
           theme: 'grid',
-          styles: { fontSize: 7, cellPadding: 1.8 },
-          headStyles: { fillColor: [28, 25, 23], textColor: 255, fontSize: 7 },
+          styles: { fontSize: 6.5, cellPadding: 1.2, overflow: 'ellipsize' },
+          headStyles: { fillColor: [28, 25, 23], textColor: 255, fontSize: 6, overflow: 'linebreak' },
           columnStyles,
           didParseCell: (params) => {
             if (params.row.index === body.length - 1) {

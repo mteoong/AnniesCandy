@@ -1,5 +1,6 @@
 'use client'
 
+import { fetchAllRows } from '@/lib/fetchAll'
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import {
@@ -49,7 +50,12 @@ function categoryOf(job: string): Category {
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
-type DailyRecord = { employee_id: number; date: string; daily_pay: number; holiday: string | null; nightshift: boolean }
+type DailyRecord = {
+  employee_id: number; date: string; daily_pay: number; holiday: string | null; nightshift: boolean
+  /** null on rows saved before attendance was stored: then paid means present */
+  attendance?: 'present' | 'absent' | null
+}
+const wasPresent = (r: DailyRecord) => r.attendance ? r.attendance === 'present' : r.daily_pay > 0
 
 type JobSummaryRow = {
   job: string
@@ -410,10 +416,16 @@ export function WeeklySummaryPage({ employees }: Props) {
   const weekEnd = useMemo(() => getWeekEnd(selectedWeek), [selectedWeek])
   const tagInfo = useMemo(() => getWeekTagInfo(selectedWeek), [selectedWeek])
 
-  const companyEmployees = useMemo(
+  // Everyone in the company, inactive included, so their past records can be fetched
+  const allCompanyEmployees = useMemo(
     () => employees.filter((e) => e.company === selectedCompany),
     [employees, selectedCompany],
   )
+  // Shown: active employees, plus inactive ones who have pay or deductions this week
+  const companyEmployees = useMemo(() => {
+    const withRecords = new Set([...dailyRecords, ...weeklyRecords].map((r) => r.employee_id))
+    return allCompanyEmployees.filter((e) => e.is_active || withRecords.has(e.employee_id))
+  }, [allCompanyEmployees, dailyRecords, weeklyRecords])
 
   // Office and Production always show; a piece-rate tab only when this company has those workers
   const visibleCategories = useMemo(() => {
@@ -437,8 +449,8 @@ export function WeeklySummaryPage({ employees }: Props) {
       catch (err) { console.error('[weekly-summary] recomputeSSSForWeek failed', err) }
     }
     const [{ data: dr }, { data: wr }] = await Promise.all([
-      supabase.from('daily_records').select('employee_id, date, daily_pay, holiday, nightshift')
-        .in('employee_id', empIds).gte('date', week).lte('date', end),
+      fetchAllRows<DailyRecord>((from, to) => supabase.from('daily_records').select('*')
+        .in('employee_id', empIds).gte('date', week).lte('date', end).order('id').range(from, to)),
       supabase.from('weekly_records').select('*')
         .in('employee_id', empIds).eq('week_start', week),
     ])
@@ -448,8 +460,8 @@ export function WeeklySummaryPage({ employees }: Props) {
   }, [])
 
   useEffect(() => {
-    fetchData(selectedWeek, weekEnd, companyEmployees.map((e) => e.employee_id))
-  }, [selectedWeek, weekEnd, companyEmployees, fetchData])
+    fetchData(selectedWeek, weekEnd, allCompanyEmployees.map((e) => e.employee_id))
+  }, [selectedWeek, weekEnd, allCompanyEmployees, fetchData])
 
   const allSummaryMap = useMemo((): Map<number, SummaryRow> => {
     const dailyMap = new Map<string, number>()
@@ -524,9 +536,9 @@ export function WeeklySummaryPage({ employees }: Props) {
       if (!emp) continue
       const prev = map.get(dr.employee_id) ?? { nightshiftPay: 0, holidayPay: 0 }
       map.set(dr.employee_id, {
-        nightshiftPay: prev.nightshiftPay + (dr.nightshift ? emp.daily_salary * nightshiftRate : 0),
+        nightshiftPay: prev.nightshiftPay + (dr.nightshift && wasPresent(dr) ? emp.daily_salary * nightshiftRate : 0),
         holidayPay: prev.holidayPay +
-          (dr.holiday === '30%' ? emp.daily_salary * 0.3 : 0) +
+          (dr.holiday === '30%' && wasPresent(dr) ? emp.daily_salary * 0.3 : 0) +
           (dr.holiday === '100%' ? emp.daily_salary : 0),
       })
     }
@@ -657,7 +669,8 @@ export function WeeklySummaryPage({ employees }: Props) {
     const jsPDF = (await import('jspdf')).default
     const autoTable = (await import('jspdf-autotable')).default
 
-    const doc = new jsPDF('l', 'mm', 'a4')
+    // Printed on A3 (420 × 297 mm), landscape
+    const doc = new jsPDF('l', 'mm', 'a3')
     const weekLabel = new Date(selectedWeek + 'T00:00:00').toLocaleDateString('en-US', {
       month: 'short', day: 'numeric', year: 'numeric',
     })
@@ -698,12 +711,14 @@ export function WeeklySummaryPage({ employees }: Props) {
       return groups
     }
 
-    const columnStyles: Record<number, object> = { 0: { cellWidth: 33, halign: 'left' } }
-    for (let i = 1; i <= 7; i++) columnStyles[i] = { cellWidth: 12, halign: 'right' }
-    columnStyles[8] = { cellWidth: 15, halign: 'right' }
-    for (let i = 9; i <= 16; i++) columnStyles[i] = { cellWidth: 11, halign: 'right' }
-    columnStyles[17] = { cellWidth: 15, halign: 'right' }
-    columnStyles[18] = { cellWidth: 15, halign: 'right' }
+    // A3 landscape: 420 mm less two 14 mm margins = 392 mm usable
+    // 68 + 7×18 + 24 + 8×16.5 + 21 + 21 = 392
+    const columnStyles: Record<number, object> = { 0: { cellWidth: 68, halign: 'left' } }
+    for (let i = 1; i <= 7; i++) columnStyles[i] = { cellWidth: 18, halign: 'right' }
+    columnStyles[8] = { cellWidth: 24, halign: 'right' }
+    for (let i = 9; i <= 16; i++) columnStyles[i] = { cellWidth: 16.5, halign: 'right' }
+    columnStyles[17] = { cellWidth: 21, halign: 'right' }
+    columnStyles[18] = { cellWidth: 21, halign: 'right' }
 
     const sections = CATEGORIES.map((c) => ({ label: c.label, category: c.id }))
 
@@ -731,8 +746,8 @@ export function WeeklySummaryPage({ employees }: Props) {
       autoTable(doc, {
         head: [pdfHeaders], body, startY: 25,
         theme: 'grid',
-        styles: { fontSize: 6.5, cellPadding: 1.5 },
-        headStyles: { fillColor: [28, 25, 23], textColor: 255, fontSize: 6 },
+        styles: { fontSize: 9, cellPadding: 1.8 },
+        headStyles: { fillColor: [28, 25, 23], textColor: 255, fontSize: 8.5 },
         alternateRowStyles: { fillColor: [255, 255, 255] as [number, number, number] },
         columnStyles,
       })
@@ -783,7 +798,10 @@ export function WeeklySummaryPage({ employees }: Props) {
         const sr = allSummaryMap.get(emp.employee_id)
         if (!sr || (sr.weeklyTotal === 0 && sr.totalDeductions === 0)) continue
 
-        const empDrs = dailyRecords.filter((r) => r.employee_id === emp.employee_id && r.daily_pay > 0)
+        const empDrs = dailyRecords.filter((r) => r.employee_id === emp.employee_id && wasPresent(r))
+        // Absent on a 100% holiday is still paid the base rate
+        const absentHolidayDays = dailyRecords.filter((r) =>
+          r.employee_id === emp.employee_id && !wasPresent(r) && r.holiday === '100%' && r.daily_pay > 0).length
         let nightshiftDays = 0
         let holiday30Pay = 0
         let holiday100Pay = 0
@@ -795,7 +813,7 @@ export function WeeklySummaryPage({ employees }: Props) {
         }
 
         const nightshiftPay = nightshiftDays * (emp.daily_salary * nightshiftRate)
-        const holidayPay = holiday30Pay + holiday100Pay
+        const holidayPay = holiday30Pay + holiday100Pay + absentHolidayDays * emp.daily_salary
         const basePay = empDrs.length * emp.daily_salary
         const extraPay = Math.max(0, sr.weeklyTotal - basePay - nightshiftPay - holidayPay)
 

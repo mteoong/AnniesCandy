@@ -10,7 +10,6 @@ export default async function Page() {
     const { data, error } = await supabase
       .from('employees')
       .select('*')
-      .eq('is_active', true)
       .not('job', 'eq', 'FACTORY')
       .order('last_name', { ascending: true })
 

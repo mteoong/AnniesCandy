@@ -10,9 +10,9 @@ import {
 } from '@/lib/types'
 
 // ── Group kinds ───────────────────────────────────────────────────────────────
-type Kind = 'office' | 'production' | 'COMBO' | 'KING' | 'JR' | 'SP' | 'XL' | 'COINS'
+export type Kind = 'office' | 'production' | 'COMBO' | 'KING' | 'JR' | 'SP' | 'XL' | 'COINS'
 
-const KINDS: { id: Kind; label: string }[] = [
+export const KINDS: { id: Kind; label: string }[] = [
   { id: 'office', label: 'Office' },
   { id: 'production', label: 'Production' },
   { id: 'COMBO', label: 'Combo' },
@@ -24,16 +24,16 @@ const KINDS: { id: Kind; label: string }[] = [
 ]
 
 /** Roles (office/production) are named; piece-rate groups are numbered and share a shift. */
-const isNumbered = (k: Kind) => k !== 'office' && k !== 'production'
+export const isNumbered = (k: Kind) => k !== 'office' && k !== 'production'
 
-function kindOf(job: string): Kind {
+export function kindOf(job: string): Kind {
   if (job.startsWith('COMBO #')) return 'COMBO'
   const p = getPiecewiseTypeFromJob(job)
   if (p) return p
   return getDailyJobColor(job) === 'OFFICE' ? 'office' : 'production'
 }
 
-function colorsFor(k: Kind) {
+export function colorsFor(k: Kind) {
   if (k === 'office') return JOB_COLOR_CONFIG.OFFICE
   if (k === 'production') return JOB_COLOR_CONFIG.PRODUCTION
   if (k === 'COMBO') return JOB_COLOR_CONFIG.COMBO

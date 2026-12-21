@@ -23,50 +23,47 @@ export function daysBetween(a: string, b: string): number {
   return Math.round(ms / 86_400_000)
 }
 
-export function getWednesdaysInMonth(year: number, month: number): string[] {
+/** Payroll weeks run Wednesday–Tuesday. A week belongs to the month its Tuesday falls in
+ *  (matches the payroll sheets: November 2026 = the weeks of Oct 28, Nov 4, Nov 11, Nov 18;
+ *  the week of Nov 25 ends Dec 1, so it is December's first week). */
+export function getWeekStartsInMonth(year: number, month: number): string[] {
   const firstOfMonth = new Date(year, month - 1, 1)
-  const offsetToWed = (3 - firstOfMonth.getDay() + 7) % 7
+  const offsetToTue = (2 - firstOfMonth.getDay() + 7) % 7
   const result: string[] = []
-  const d = new Date(year, month - 1, 1 + offsetToWed)
-  while (d.getMonth() === month - 1) {
-    result.push(formatLocalDate(d))
-    d.setDate(d.getDate() + 7)
+  const tue = new Date(year, month - 1, 1 + offsetToTue)
+  while (tue.getMonth() === month - 1) {
+    result.push(addDays(formatLocalDate(tue), -6))
+    tue.setDate(tue.getDate() + 7)
   }
   return result
 }
 
-export function getLastWednesdayOfMonth(year: number, month: number): string {
-  const weds = getWednesdaysInMonth(year, month)
-  return weds[weds.length - 1]
+/** Start (Wednesday) of the month's last payroll week — its SSS + contributions week */
+export function getLastWeekStartOfMonth(year: number, month: number): string {
+  const weeks = getWeekStartsInMonth(year, month)
+  return weeks[weeks.length - 1]
 }
 
 export type SSSPeriod = { start: string; end: string; totalWeeks: 4 | 5 }
 
 export function getSSSPeriodForMonth(year: number, month: number): SSSPeriod {
-  const weds = getWednesdaysInMonth(year, month)
-  const start = weds[0]
-  const lastWed = weds[weds.length - 1]
-  const end = addDays(lastWed, 6) // Tuesday after the last Wednesday
-  const totalWeeks = (weds.length === 5 ? 5 : 4) as 4 | 5
+  const weeks = getWeekStartsInMonth(year, month)
+  const start = weeks[0]
+  const end = addDays(weeks[weeks.length - 1], 6) // the month's last Tuesday
+  const totalWeeks = (weeks.length === 5 ? 5 : 4) as 4 | 5
   return { start, end, totalWeeks }
 }
 
 export type SSSPeriodForDate = SSSPeriod & { year: number; month: number }
 
+/** The payroll month a date belongs to: the month of the Tuesday that ends its week */
 export function getSSSPeriodForDate(date: string): SSSPeriodForDate {
   const d = parseLocalDate(date)
-  const y = d.getFullYear()
-  const m = d.getMonth() + 1
-  const period = getSSSPeriodForMonth(y, m)
-  if (date < period.start) {
-    // Date falls before this month's first Wednesday → it belongs to the previous month's
-    // period (whose tail extends past the calendar boundary into this month).
-    const prevYear = m === 1 ? y - 1 : y
-    const prevMonth = m === 1 ? 12 : m - 1
-    const prev = getSSSPeriodForMonth(prevYear, prevMonth)
-    return { ...prev, year: prevYear, month: prevMonth }
-  }
-  return { ...period, year: y, month: m }
+  const toTue = (2 - d.getDay() + 7) % 7
+  const tue = parseLocalDate(addDays(date, toTue))
+  const y = tue.getFullYear()
+  const m = tue.getMonth() + 1
+  return { ...getSSSPeriodForMonth(y, m), year: y, month: m }
 }
 
 const TAGS_4: readonly string[] = [
@@ -75,20 +72,32 @@ const TAGS_4: readonly string[] = [
   'SSS Loan + Calamity Loan Week',
   'SSS + Pag-IBIG Contributions Week',
 ]
-const TAGS_5: readonly string[] = ['Bye Week', ...TAGS_4]
+// 5-week months (five Tuesdays): the extra week is a Bye Week, placed 3rd
+const TAGS_5: readonly string[] = [TAGS_4[0], TAGS_4[1], 'Bye Week', TAGS_4[2], TAGS_4[3]]
+
+/** weekly_records columns that are due in a week, by week label (highlighted on the Deductions page) */
+export const DUE_FIELDS: Record<string, readonly string[]> = {
+  'Pag-IBIG Loan Week': ['pagibig_loan'],
+  'Calamity Loan Week': [],
+  'Bye Week': [],
+  'SSS Loan + Calamity Loan Week': ['sss_loan'],
+  'SSS + Pag-IBIG Contributions Week': ['sss', 'philhealth', 'pagibig'],
+}
 
 export type WeekTagInfo = {
   label: string
   isSSSWeek: boolean
   isByeWeek: boolean
+  /** weekly_records columns due this week */
+  dueFields: readonly string[]
   weekIndex: number
   totalWeeks: 4 | 5
 }
 
 export function getWeekTagInfo(wedStartDate: string): WeekTagInfo {
   const period = getSSSPeriodForDate(wedStartDate)
-  const weds = getWednesdaysInMonth(period.year, period.month)
-  const weekIndex = weds.indexOf(wedStartDate)
+  const weeks = getWeekStartsInMonth(period.year, period.month)
+  const weekIndex = weeks.indexOf(wedStartDate)
   const totalWeeks = period.totalWeeks
   const tags = totalWeeks === 5 ? TAGS_5 : TAGS_4
   // weekIndex can be -1 if the input isn't actually one of this period's Wednesdays
@@ -96,8 +105,9 @@ export function getWeekTagInfo(wedStartDate: string): WeekTagInfo {
   const label = weekIndex >= 0 ? tags[weekIndex] : ''
   return {
     label,
-    isSSSWeek: weekIndex === weds.length - 1,
-    isByeWeek: totalWeeks === 5 && weekIndex === 0,
+    isSSSWeek: weekIndex === weeks.length - 1,
+    isByeWeek: totalWeeks === 5 && weekIndex === 2,
+    dueFields: DUE_FIELDS[label] ?? [],
     weekIndex,
     totalWeeks,
   }

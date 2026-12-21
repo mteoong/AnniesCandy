@@ -1,13 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getWeekEnd } from './payroll'
+import { fetchAllRows } from './fetchAll'
 import {
-  getLastWednesdayOfMonth,
+  getLastWeekStartOfMonth,
   getSSSPeriodForDate,
   getSSSPeriodForMonth,
+  daysBetween,
 } from './sssPeriods'
 
 // Naming distinction (important):
-//   weekly_records.sss     → EMPLOYEE share only (sss_employee + ec). Stored in DB.
+//   weekly_records.sss     → EMPLOYEE share only (5% of the salary bracket; EC is the employer's). Stored in DB.
 //   SSSTableRow.sss_contribution → COMBINED remittance (sss_total + ec). Display only.
 
 const r2 = (n: number) => Math.round(n * 100) / 100
@@ -42,23 +44,25 @@ export function computeSSSValues(
   monthly_total: number,
   weekly_gross: number,
 ): SSSDerivedValues {
-  const total_mcr = daily_salary * 26
+  // PhilHealth base: daily rate × 313 working days ÷ 12 months (as in the payroll sheets)
+  const total_mcr = (daily_salary * 313) / 12
   const mcrCapped = clamp(total_mcr, 10_000, 100_000)
   const mcr_total = mcrCapped * 0.05
   const mcr_employer = mcr_total / 2
   const mcr_employee = mcr_total / 2
 
-  const sssCapped = clamp(monthly_total, 5_000, 35_000)
+  // SSS salary bracket: the month's pay rounded to the nearest ₱500, between ₱5,000 and ₱35,000
+  const sssCapped = clamp(Math.round(monthly_total / 500) * 500, 5_000, 35_000)
   const sss_employee = sssCapped * 0.05
   const sss_employer = sssCapped * 0.10
   const sss_total = sssCapped * 0.15
-  const ec = monthly_total < 15_000 ? 10 : 30
-  const sss_employee_with_ec = sss_employee + ec
+  // EC is paid by the employer only
+  const ec = sssCapped < 15_000 ? 10 : 30
   const sss_combined = sss_total + ec
 
   return {
     philhealth: r2(mcr_employee),
-    sss: r2(sss_employee_with_ec),
+    sss: r2(sss_employee),
     pagibig: 200,
     total_gross: r2(weekly_gross),
     monthly_total: r2(monthly_total),
@@ -123,7 +127,7 @@ export async function recomputeSSSForWeek(
   sssWeekStart: string,
 ): Promise<{ rowsWritten: number }> {
   const period = getSSSPeriodForDate(sssWeekStart)
-  const expectedSSSWeekStart = getLastWednesdayOfMonth(period.year, period.month)
+  const expectedSSSWeekStart = getLastWeekStartOfMonth(period.year, period.month)
   if (sssWeekStart !== expectedSSSWeekStart) {
     console.warn('[sss] recomputeSSSForWeek called with non-SSS-week start', {
       sssWeekStart, expected: expectedSSSWeekStart,
@@ -135,11 +139,13 @@ export async function recomputeSSSForWeek(
     sssWeekStart, weekEnd, period: { start: period.start, end: period.end, totalWeeks: period.totalWeeks },
   })
 
-  const { data: daily, error: dailyErr } = await client
+  const { data: daily, error: dailyErr } = await fetchAllRows<DailyRecordSlim>((from, to) => client
     .from('daily_records')
     .select('employee_id, date, daily_pay')
     .gte('date', period.start)
     .lte('date', period.end)
+    .order('id')
+    .range(from, to))
   if (dailyErr) {
     console.error('[sss] daily_records fetch failed', dailyErr)
     throw dailyErr
@@ -226,9 +232,15 @@ export type SSSTableRow = {
   last_name: string
   company: string
   job: string
+  sss_num: string | null
+  pagibig_num: string | null
+  philhealth_num: string | null
+  tin_num: string | null
   period_start: string
   period_end: string
   daily_salary: number
+  /** Gross pay for each payroll week of the month (4 or 5 entries) */
+  weekly_totals: number[]
   monthly_total: number
   total_mcr: number
   mcr_employer: number
@@ -252,14 +264,16 @@ export async function getSSSTableView(
   month: number,
 ): Promise<SSSTableRow[]> {
   const period = getSSSPeriodForMonth(year, month)
-  const sssWeekStart = getLastWednesdayOfMonth(year, month)
+  const sssWeekStart = getLastWeekStartOfMonth(year, month)
   const weekEnd = getWeekEnd(sssWeekStart)
 
-  const { data: daily, error: dailyErr } = await client
+  const { data: daily, error: dailyErr } = await fetchAllRows<DailyRecordSlim>((from, to) => client
     .from('daily_records')
     .select('employee_id, date, daily_pay')
     .gte('date', period.start)
     .lte('date', period.end)
+    .order('id')
+    .range(from, to))
   if (dailyErr) throw dailyErr
 
   const { monthlyTotalByEmp, weekGrossByEmp } = buildAggregates(
@@ -267,6 +281,16 @@ export async function getSSSTableView(
     sssWeekStart,
     weekEnd,
   )
+  // Gross per payroll week of the month (1st week, 2nd week, …)
+  const weeklyByEmp = new Map<number, number[]>()
+  for (const r of (daily ?? []) as DailyRecordSlim[]) {
+    const i = Math.floor(daysBetween(period.start, r.date) / 7)
+    if (i < 0 || i >= period.totalWeeks) continue
+    const arr = weeklyByEmp.get(r.employee_id) ?? new Array(period.totalWeeks).fill(0)
+    arr[i] += r.daily_pay
+    weeklyByEmp.set(r.employee_id, arr)
+  }
+
   const empIds = [...monthlyTotalByEmp.entries()]
     .filter(([, t]) => t > 0)
     .map(([id]) => id)
@@ -274,12 +298,13 @@ export async function getSSSTableView(
 
   const { data: emps, error: empErr } = await client
     .from('employees')
-    .select('employee_id, first_name, middle_name, last_name, company, job, daily_salary')
+    .select('employee_id, first_name, middle_name, last_name, company, job, daily_salary, sss_num, pagibig_num, philhealth_num, tin_num')
     .in('employee_id', empIds)
   if (empErr) throw empErr
 
+  type EmployeeWithIds = EmployeeSlim & Pick<SSSTableRow, 'sss_num' | 'pagibig_num' | 'philhealth_num' | 'tin_num'>
   const out: SSSTableRow[] = []
-  for (const e of (emps ?? []) as EmployeeSlim[]) {
+  for (const e of (emps ?? []) as EmployeeWithIds[]) {
     const monthly = monthlyTotalByEmp.get(e.employee_id) ?? 0
     const weekly = weekGrossByEmp.get(e.employee_id) ?? 0
     const v = computeSSSValues(e.daily_salary, monthly, weekly)
@@ -290,9 +315,11 @@ export async function getSSSTableView(
       last_name: e.last_name,
       company: e.company,
       job: e.job,
+      sss_num: e.sss_num, pagibig_num: e.pagibig_num, philhealth_num: e.philhealth_num, tin_num: e.tin_num,
       period_start: period.start,
       period_end: period.end,
       daily_salary: e.daily_salary,
+      weekly_totals: (weeklyByEmp.get(e.employee_id) ?? new Array(period.totalWeeks).fill(0)).map((x) => r2(x)),
       monthly_total: v.monthly_total,
       total_mcr: v.total_mcr,
       mcr_employer: v.mcr_employer,

@@ -11,6 +11,7 @@ import { useCompany } from '@/lib/company-context'
 import type { Employee } from '@/lib/types'
 import { getJobColorConfig } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { KINDS, kindOf, type Kind } from '@/app/daily/ManageGroupsDialog'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
@@ -189,23 +190,52 @@ function AddEmployeeModal({
   )
 }
 
-// ── Delete confirmation modal ──────────────────────────────────────────────────
+// ── Filter dropdown ────────────────────────────────────────────────────────────
 
-function DeleteConfirmModal({
+function FilterSelect({ label, value, onChange, options }: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  options: { value: string; label: string }[]
+}) {
+  const active = value !== '' && !(label === 'Status' && value === 'active')
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={cn(
+        'h-7 pl-2 pr-6 rounded-md border text-xs font-medium focus:outline-none focus:ring-2 focus:ring-at-primary/30 cursor-pointer',
+        active ? 'border-at-primary/40 bg-at-primary/5 text-at-primary' : 'border-stone-200 bg-white text-stone-700',
+      )}
+    >
+      {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
+  )
+}
+
+// ── Deactivate confirmation modal ──────────────────────────────────────────────
+
+function DeactivateConfirmModal({
+  name,
   onCancel,
   onConfirm,
-  deleting,
+  working,
 }: {
+  name: string
   onCancel: () => void
   onConfirm: () => void
-  deleting: boolean
+  working: boolean
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative bg-white rounded-lg shadow-2xl border border-stone-200 w-full max-w-sm mx-4 p-6 space-y-4">
-        <h2 className="text-[17px] font-medium text-stone-900">Delete Employee</h2>
-        <p className="text-sm text-stone-600 font-sans">This will permanently delete the employee and cannot be undone.</p>
+        <h2 className="text-[17px] font-medium text-stone-900">Deactivate {name}?</h2>
+        <p className="text-sm text-stone-600 font-sans">
+          They won&apos;t appear for new entries on the Daily and Deductions pages. Their past pay stays in the
+          weekly summaries, SSS reports and payslips. You can reactivate them anytime.
+        </p>
         <div className="flex justify-end gap-2">
           <button
             onClick={onCancel}
@@ -215,10 +245,10 @@ function DeleteConfirmModal({
           </button>
           <button
             onClick={onConfirm}
-            disabled={deleting}
+            disabled={working}
             className="px-5 py-1.5 text-sm font-semibold font-sans rounded-xl bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 transition-colors"
           >
-            {deleting ? 'Deleting…' : 'Delete'}
+            {working ? 'Deactivating…' : 'Deactivate'}
           </button>
         </div>
       </div>
@@ -235,8 +265,14 @@ export function EmployeesPage({ initialEmployees }: Props) {
   const timerRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
   const [saving, setSaving] = useState(false)
   const [showAddModal, setShowAddModal] = useState(false)
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
-  const [deleting, setDeleting] = useState(false)
+  const [employees, setEmployees] = useState<Employee[]>(initialEmployees)
+  const [confirmDeactivate, setConfirmDeactivate] = useState<Employee | null>(null)
+  const [deactivating, setDeactivating] = useState(false)
+  const [status, setStatus] = useState<'active' | 'inactive' | 'all'>('active')
+  const [kindFilter, setKindFilter] = useState<Kind | ''>('')
+  const [jobFilter, setJobFilter] = useState('')
+  const [shiftFilter, setShiftFilter] = useState<'' | 'day' | 'night'>('')
+  const [actionError, setActionError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [matchCount, setMatchCount] = useState<number | null>(null)
 
@@ -257,10 +293,25 @@ export function EmployeesPage({ initialEmployees }: Props) {
     return map
   }, [initialEmployees])
 
-  const companyEmployees = useMemo(
-    () => initialEmployees.filter((e) => e.company === selectedCompany),
-    [initialEmployees, selectedCompany],
+  const inCompany = useMemo(() => employees.filter((e) => e.company === selectedCompany), [employees, selectedCompany])
+  const inactiveCount = useMemo(() => inCompany.filter((e) => !e.is_active).length, [inCompany])
+  const kindsPresent = useMemo(() => new Set(inCompany.map((e) => kindOf(e.job))), [inCompany])
+  const jobOptions = useMemo(
+    () => [...new Set(inCompany.filter((e) => !kindFilter || kindOf(e.job) === kindFilter).map((e) => e.job))]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    [inCompany, kindFilter],
   )
+
+  const companyEmployees = useMemo(
+    () => inCompany.filter((e) =>
+      (status === 'all' || (status === 'active') === e.is_active)
+      && (!kindFilter || kindOf(e.job) === kindFilter)
+      && (!jobFilter || e.job === jobFilter)
+      && (!shiftFilter || (shiftFilter === 'night') === e.nightshift)),
+    [inCompany, status, kindFilter, jobFilter, shiftFilter],
+  )
+  const filtersOn = status !== 'active' || !!kindFilter || !!jobFilter || !!shiftFilter
+  const clearFilters = () => { setStatus('active'); setKindFilter(''); setJobFilter(''); setShiftFilter('') }
 
   const handleCellValueChanged = useCallback((params: CellValueChangedEvent<Employee>) => {
     const emp = params.data
@@ -288,39 +339,64 @@ export function EmployeesPage({ initialEmployees }: Props) {
     }, 500))
   }, [])
 
-  const handleDelete = useCallback(async () => {
-    if (confirmDeleteId === null) return
-    setDeleting(true)
-    const { error } = await supabase.from('employees').delete().eq('employee_id', confirmDeleteId)
-    setDeleting(false)
-    if (!error) {
-      const api = gridRef.current?.api
-      const node = api?.getRowNode(String(confirmDeleteId))
-      if (node?.data) api?.applyTransaction({ remove: [node.data] })
+  // Employees are never deleted: their pay history must stay in summaries and reports.
+  const setActive = useCallback(async (emp: Employee, is_active: boolean) => {
+    setActionError(null)
+    const { error } = await supabase.from('employees').update({ is_active }).eq('employee_id', emp.employee_id)
+    if (error) {
+      setActionError(`Couldn't ${is_active ? 'reactivate' : 'deactivate'} ${emp.first_name} ${emp.last_name}: ${error.message}`)
+      return false
     }
-    setConfirmDeleteId(null)
-  }, [confirmDeleteId])
-
-  const handleAdd = useCallback((emp: Employee) => {
-    gridRef.current?.api?.applyTransaction({ add: [emp] })
+    setEmployees((prev) => prev.map((e) => e.employee_id === emp.employee_id ? { ...e, is_active } : e))
+    return true
   }, [])
 
-  const DeleteCellRenderer = useCallback(({ data }: { data: Employee }) => (
+  const handleDeactivate = useCallback(async () => {
+    if (!confirmDeactivate) return
+    setDeactivating(true)
+    await setActive(confirmDeactivate, false)
+    setDeactivating(false)
+    setConfirmDeactivate(null)
+  }, [confirmDeactivate, setActive])
+
+  const handleAdd = useCallback((emp: Employee) => {
+    setEmployees((prev) => [...prev, emp])
+  }, [])
+
+  const ActionCellRenderer = useCallback(({ data }: { data: Employee }) => data.is_active ? (
     <button
-      onClick={() => setConfirmDeleteId(data.employee_id)}
+      onClick={() => setConfirmDeactivate(data)}
       className="text-xs font-medium font-sans text-stone-400 hover:text-red-600 transition-colors h-full flex items-center"
     >
-      Delete
+      Deactivate
     </button>
-  ), [])
+  ) : (
+    <button
+      onClick={() => setActive(data, true)}
+      className="text-xs font-medium font-sans text-at-primary hover:text-at-primary-hover transition-colors h-full flex items-center"
+    >
+      Reactivate
+    </button>
+  ), [setActive])
 
   const colDefs = useMemo((): ColDef<Employee>[] => [
     {
       field: 'employee_id', headerName: 'ID', width: 70, editable: false,
       cellStyle: { color: '#9297a0', fontVariantNumeric: 'tabular-nums' },
     },
-    { field: 'last_name', headerName: 'Last Name', editable: true, flex: 1, minWidth: 120 },
+    {
+      field: 'last_name', headerName: 'Last Name', editable: true, flex: 1, minWidth: 170,
+      cellRenderer: (p: { value?: string; data?: Employee }) => (
+        <span className="flex items-center gap-2">
+          {p.value}
+          {p.data && !p.data.is_active && (
+            <span className="inline-flex items-center h-[18px] px-1.5 rounded text-[11px] font-medium bg-stone-100 text-stone-500">Inactive</span>
+          )}
+        </span>
+      ),
+    },
     { field: 'first_name', headerName: 'First Name', editable: true, flex: 1, minWidth: 110 },
+    { field: 'middle_name', headerName: 'Middle Name', editable: true, flex: 1, minWidth: 130 },
     {
       field: 'job', headerName: 'Job', editable: true, width: 150,
       // Airtable single-select chip
@@ -335,6 +411,12 @@ export function EmployeesPage({ initialEmployees }: Props) {
       cellDataType: 'number',
       valueFormatter: (p) => p.value != null ? `₱${Number(p.value).toFixed(2)}` : '',
     },
+    {
+      field: 'nightshift', headerName: 'Shift', editable: true, width: 90, cellDataType: false,
+      cellEditor: 'agSelectCellEditor', cellEditorParams: { values: [false, true], formatValue: (v: boolean) => v ? 'Night' : 'Day' },
+      valueFormatter: (p) => p.value ? 'Night' : 'Day',
+      filterValueGetter: (p) => p.data?.nightshift ? 'Night' : 'Day',
+    },
     { field: 'date_hired', headerName: 'Date Hired', editable: true, width: 120 },
     { field: 'sss_num', headerName: 'SSS No.', editable: true, width: 130 },
     { field: 'philhealth_num', headerName: 'PhilHealth No.', editable: true, width: 140 },
@@ -342,10 +424,10 @@ export function EmployeesPage({ initialEmployees }: Props) {
     { field: 'tin_num', headerName: 'TIN', editable: true, width: 120 },
     { field: 'birthday', headerName: 'Birthday', editable: true, width: 120 },
     {
-      headerName: '', width: 90, editable: false, sortable: false,
-      cellRenderer: DeleteCellRenderer,
+      headerName: '', width: 100, editable: false, sortable: false, pinned: 'right',
+      cellRenderer: ActionCellRenderer,
     },
-  ], [DeleteCellRenderer])
+  ], [ActionCellRenderer])
 
   const getRowId = useCallback((params: GetRowIdParams<Employee>) => String(params.data.employee_id), [])
 
@@ -395,12 +477,43 @@ export function EmployeesPage({ initialEmployees }: Props) {
         </div>
       </div>
 
+      <div className="flex-shrink-0 px-6 py-2 border-b border-stone-100 flex items-center gap-2 flex-wrap text-xs">
+        <span className="text-stone-500 font-medium mr-1">Filter</span>
+        <FilterSelect label="Type" value={kindFilter} onChange={(v) => { setKindFilter(v as Kind | ''); setJobFilter('') }}
+          options={[{ value: '', label: 'All types' }, ...KINDS.filter((k) => kindsPresent.has(k.id)).map((k) => ({ value: k.id, label: k.label }))]} />
+        <FilterSelect label="Group" value={jobFilter} onChange={setJobFilter}
+          options={[{ value: '', label: 'All groups' }, ...jobOptions.map((j) => ({ value: j, label: j }))]} />
+        <FilterSelect label="Shift" value={shiftFilter} onChange={(v) => setShiftFilter(v as '' | 'day' | 'night')}
+          options={[{ value: '', label: 'Any shift' }, { value: 'day', label: 'Day' }, { value: 'night', label: 'Night' }]} />
+        <FilterSelect label="Status" value={status} onChange={(v) => setStatus(v as 'active' | 'inactive' | 'all')}
+          options={[
+            { value: 'active', label: 'Active' },
+            { value: 'inactive', label: `Inactive (${inactiveCount})` },
+            { value: 'all', label: 'Active + inactive' },
+          ]} />
+        {filtersOn && (
+          <button onClick={clearFilters} className="px-2 py-1 rounded-md text-at-primary hover:bg-at-primary/10 font-medium">Clear filters</button>
+        )}
+        <span className="ml-auto text-stone-500 tabular-nums">
+          {(search.trim() && matchCount !== null ? matchCount : companyEmployees.length)} of {inCompany.length} employees
+        </span>
+      </div>
+
+      {actionError && (
+        <div className="mx-6 mt-3 px-3 py-2 rounded-md bg-red-50 text-red-700 text-sm flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)} className="text-red-500 hover:text-red-700 text-xs font-medium">Dismiss</button>
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 px-6 py-4">
         <AgGridReact<Employee>
           ref={gridRef}
           theme={airtableGridTheme}
           columnDefs={colDefs}
           rowData={companyEmployees}
+          defaultColDef={{ filter: true }}
+          rowClassRules={{ 'text-stone-400': (p) => p.data?.is_active === false }}
           quickFilterText={search}
           onModelUpdated={(e) => setMatchCount(e.api.getDisplayedRowCount())}
           rowHeight={GRID_ROW_HEIGHT}
@@ -425,11 +538,12 @@ export function EmployeesPage({ initialEmployees }: Props) {
         />
       )}
 
-      {confirmDeleteId !== null && (
-        <DeleteConfirmModal
-          onCancel={() => setConfirmDeleteId(null)}
-          onConfirm={handleDelete}
-          deleting={deleting}
+      {confirmDeactivate && (
+        <DeactivateConfirmModal
+          name={`${confirmDeactivate.first_name} ${confirmDeactivate.last_name}`}
+          onCancel={() => setConfirmDeactivate(null)}
+          onConfirm={handleDeactivate}
+          working={deactivating}
         />
       )}
     </div>

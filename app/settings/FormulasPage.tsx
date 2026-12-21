@@ -43,15 +43,11 @@ const FORMULAS: FormulaConfig[] = [
         math: 'base = daily_salary',
       },
       {
-        title: 'Add any extra pay (overtime, manual adjustments)',
-        math: 'base = base + extra',
-      },
-      {
         title: 'Add nightshift bonus if employee works nights',
         math: 'nightshift_bonus = daily_salary × NIGHTSHIFT_BONUS_RATE',
       },
       {
-        title: 'Add holiday bonus based on the day type',
+        title: 'Add holiday bonus based on the day type (also from the daily salary, not stacked on the nightshift bonus)',
         math: 'holiday_bonus = daily_salary × holiday_rate',
         table: {
           headers: ['Day Type', 'Multiplier'],
@@ -62,8 +58,20 @@ const FORMULAS: FormulaConfig[] = [
           ],
         },
       },
+      {
+        title: 'Add overtime: hourly rate (daily salary ÷ 8) × overtime hours. No bonuses on overtime',
+        math: 'overtime = daily_salary ÷ 8 × overtime_hours',
+      },
+      {
+        title: 'Add any extra pay (manual adjustments)',
+        math: 'extra',
+      },
+      {
+        title: 'Absent on a 100% holiday: paid the daily salary (candy and combo workers: BONUS_WAGE). Absent on a 30% holiday: nothing',
+        math: 'absent_pay = daily_salary (100% holiday only)',
+      },
     ],
-    finalFormula: 'daily_pay = daily_salary + extra + nightshift_bonus + holiday_bonus',
+    finalFormula: 'daily_pay = daily_salary + nightshift_bonus + holiday_bonus + overtime + extra',
     configKeys: ['NIGHTSHIFT_BONUS_RATE'],
   },
   {

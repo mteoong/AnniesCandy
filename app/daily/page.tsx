@@ -15,7 +15,6 @@ export default async function Page() {
         supabase
           .from('employees')
           .select('*')
-          .eq('is_active', true)
           .not('job', 'eq', 'FACTORY')
           .order('last_name', { ascending: true }),
         supabase.from('config').select('*'),
@@ -32,7 +31,6 @@ export default async function Page() {
     const { data: piecewiseData } = await supabase
       .from('employees')
       .select('*')
-      .eq('is_active', true)
       .or(pieceFilters)
       .order('job', { ascending: true })
 

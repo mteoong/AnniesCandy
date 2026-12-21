@@ -26,6 +26,25 @@ function kingJrSpQuota(cpp: number, cfg: PayrollConfig): number {
   return cpp >= threshold ? (cfg.KING_JR_SP_QUOTA_HIGH || 367) : (cfg.KING_JR_SP_QUOTA_LOW || 351)
 }
 
+/** Overtime: the hourly rate (daily salary ÷ 8) × hours. No night shift or holiday bonus on top. */
+export function calcOvertimePay(employee: Employee, hours: number): number {
+  return hours > 0 ? (employee.daily_salary / 8) * hours : 0
+}
+
+/** An absent worker on a 100% holiday is still paid their base rate (30% holidays pay nothing).
+ *  Daily workers: their daily salary. Candy and combo workers: BONUS_WAGE. */
+export function calcAbsentHolidayPay(
+  employee: Employee,
+  holiday: HolidayType,
+  cfg: PayrollConfig,
+  isGroupWorker: boolean,
+): number {
+  if (holiday !== '100%') return 0
+  return isGroupWorker ? (cfg.BONUS_WAGE || employee.daily_salary) : employee.daily_salary
+}
+
+/** Base rate, plus night shift (base × rate) and holiday (base × %) bonuses — each taken
+ *  from the base separately, never from each other. Extra and overtime are added on top. */
 export function calcDailyPay(
   employee: Employee,
   extra: number,
